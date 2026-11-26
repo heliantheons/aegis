@@ -31,7 +31,7 @@ func TestRespondAuthFlowHandlesPendingAndErrorOutcomes(t *testing.T) {
 		c, _ := gin.CreateTestContext(recorder)
 		c.Request = httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/authorize", nil)
 
-		h.respondAuthorize(c, flow, nil)
+		h.respondAuthorize(c, flow)
 		c.Writer.WriteHeaderNow()
 
 		if recorder.Code != http.StatusMultipleChoices || recorder.Header().Get("Location") != config.GetEndpointLogin() {
@@ -60,7 +60,7 @@ func TestRespondAuthFlowHandlesPendingAndErrorOutcomes(t *testing.T) {
 		c, _ := gin.CreateTestContext(recorder)
 		c.Request = httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/login", nil)
 
-		h.respondFlow(c, flow, nil, false)
+		h.respondFlow(c, flow, false)
 		c.Writer.WriteHeaderNow()
 
 		location, err := url.Parse(recorder.Header().Get("Location"))
@@ -79,7 +79,7 @@ func TestRespondAuthFlowHandlesPendingAndErrorOutcomes(t *testing.T) {
 		c, _ := gin.CreateTestContext(recorder)
 		c.Request = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/idps/google/callback", nil)
 
-		h.respondFlow(c, flow, nil, true)
+		h.respondFlow(c, flow, true)
 
 		if recorder.Code != http.StatusSeeOther || recorder.Header().Get("Location") != "/binding" {
 			t.Fatalf("callback identify response = %d %q", recorder.Code, recorder.Header().Get("Location"))

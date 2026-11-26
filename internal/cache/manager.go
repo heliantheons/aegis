@@ -17,7 +17,6 @@ var (
 	ErrAuthFlowNotFound     = errors.New("auth flow not found")
 	ErrAuthFlowExpired      = errors.New("auth flow expired")
 	ErrAuthCodeNotFound     = errors.New("authorization code not found")
-	ErrAuthCodeExpired      = errors.New("authorization code expired")
 	ErrRefreshTokenNotFound = errors.New("refresh token not found")
 	ErrRefreshTokenExpired  = errors.New("refresh token expired")
 	ErrRefreshTokenRevoked  = errors.New("refresh token revoked")

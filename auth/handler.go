@@ -21,7 +21,6 @@ import (
 	"github.com/heliantheon/aegis/internal/authenticator"
 	"github.com/heliantheon/aegis/internal/authenticator/idp"
 	"github.com/heliantheon/aegis/internal/authorize"
-	"github.com/heliantheon/aegis/internal/cache"
 	"github.com/heliantheon/aegis/internal/challenge"
 	"github.com/heliantheon/aegis/internal/provision"
 	"github.com/heliantheon/aegis/internal/token"
@@ -109,18 +108,17 @@ func GetClientClaims(c *gin.Context) *pkgtoken.ClientToken {
 
 // --- 认证会话 ---
 
-// Authorize POST /api/authorize
-// 创建认证会话
+// Authorize POST /api/authorize，创建认证会话。
 func (h *Handler) Authorize(c *gin.Context) {
 	req := new(types.AuthRequest)
-	if err := c.ShouldBind(req); err != nil {
-		h.respondAuthorizeError(c, nil, autherrors.NewInvalidRequest(err.Error()))
+	if err := bindAuthorizeBody(c, req); err != nil {
+		h.respondAuthorizeError(c, err)
 		return
 	}
 	ctx := c.Request.Context()
 	flow, err := h.prepareAuthorization(ctx, req)
 	if err != nil {
-		h.respondAuthorizeError(c, flow, err)
+		h.respondAuthorizeError(c, err)
 		return
 	}
 	if !req.Prompt.Contains(types.PromptLogin) {
@@ -133,22 +131,19 @@ func (h *Handler) Authorize(c *gin.Context) {
 			}
 		}
 	}
-	var code *cache.AuthorizationCode
 	if flow.State == types.FlowStateAuthenticated {
-		code, err = h.authorizeAndGenerateCode(ctx, flow)
-		if err != nil {
-			h.respondAuthorizeError(c, flow, err)
+		if err := h.authorizeAndGenerateCode(ctx, flow); err != nil {
+			h.respondAuthorizeError(c, err)
 			return
 		}
-	} else if req.Prompt.Contains(types.PromptNone) {
-		h.respondAuthorizeError(c, flow, autherrors.NewLoginRequired("no active SSO session"))
-		return
 	}
-	if err := h.authenticateSvc.SaveFlow(ctx, flow); err != nil {
-		h.respondAuthorizeError(c, flow, autherrors.NewServerError("save flow failed"))
-		return
+	if flow.State != types.FlowStateCompleted {
+		if err := h.authenticateSvc.SaveFlow(ctx, flow); err != nil {
+			h.respondAuthorizeError(c, autherrors.NewServerError("save flow failed"))
+			return
+		}
 	}
-	h.respondAuthorize(c, flow, code)
+	h.respondAuthorize(c, flow)
 }
 
 // --- 上下文查询 ---
@@ -210,7 +205,6 @@ func (h *Handler) GetConnections(c *gin.Context) {
 // --- 登录 ---
 
 // Login POST /api/login
-// 处理登录
 func (h *Handler) Login(c *gin.Context) {
 	var req LoginRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -236,7 +230,7 @@ func (h *Handler) Login(c *gin.Context) {
 		return
 	}
 	if !passed {
-		h.respondFlow(c, flow, nil, false)
+		h.respondFlow(c, flow, false)
 		return
 	}
 	if err := h.resolveUser(ctx, flow); err != nil {
@@ -244,15 +238,14 @@ func (h *Handler) Login(c *gin.Context) {
 		return
 	}
 	if flow.IdentifiedUser() {
-		h.respondFlow(c, flow, nil, false)
+		h.respondFlow(c, flow, false)
 		return
 	}
-	code, err := h.authorizeAndGenerateCode(ctx, flow)
-	if err != nil {
+	if err := h.authorizeAndGenerateCode(ctx, flow); err != nil {
 		h.errorResponse(c, err)
 		return
 	}
-	h.respondFlow(c, flow, code, false)
+	h.respondFlow(c, flow, false)
 }
 
 // --- IDP authentication entry ---
@@ -282,7 +275,7 @@ func (h *Handler) IDPs(c *gin.Context) {
 	flow.SetConnection(req.Connection)
 	flow.SetExtra(types.ExtraKeyStrategy, req.Strategy)
 	if len(unmetRequirements(flow)) > 0 {
-		h.respondFlow(c, flow, nil, false)
+		h.respondFlow(c, flow, false)
 		return
 	}
 	initiation, providerURL, err := h.initiateIDP(ctx, flow, &req)
@@ -297,12 +290,8 @@ func (h *Handler) IDPs(c *gin.Context) {
 	c.JSON(http.StatusOK, initiation)
 }
 
-// OAuthCallback completes an upstream Google/GitHub authorization request.
-// The state transaction is consumed atomically before exchanging the authorization code.
+// OAuthCallback 消费一次性上游交易并推进认证流程。
 func (h *Handler) OAuthCallback(c *gin.Context) {
-	c.Header("Cache-Control", "no-store")
-	c.Header("Referrer-Policy", "no-referrer")
-
 	ctx := helpers.WithRemoteIP(c.Request.Context(), c.ClientIP())
 	connection := c.Param("connection")
 	flowID := getAuthSessionCookie(c)
@@ -339,7 +328,7 @@ func (h *Handler) OAuthCallback(c *gin.Context) {
 		return
 	}
 	if !passed {
-		h.respondFlow(c, flow, nil, true)
+		h.respondFlow(c, flow, true)
 		return
 	}
 	if err := h.resolveUser(ctx, flow); err != nil {
@@ -347,15 +336,14 @@ func (h *Handler) OAuthCallback(c *gin.Context) {
 		return
 	}
 	if flow.IdentifiedUser() {
-		h.respondFlow(c, flow, nil, true)
+		h.respondFlow(c, flow, true)
 		return
 	}
-	authCode, err := h.authorizeAndGenerateCode(ctx, flow)
-	if err != nil {
+	if err := h.authorizeAndGenerateCode(ctx, flow); err != nil {
 		h.errorResponse(c, err)
 		return
 	}
-	h.respondFlow(c, flow, authCode, true)
+	h.respondFlow(c, flow, true)
 }
 
 // --- Challenge ---
@@ -483,8 +471,7 @@ func (h *Handler) GetIdentifyContext(c *gin.Context) {
 	c.JSON(http.StatusOK, resp)
 }
 
-// ConfirmIdentify POST /api/binding
-// 用户确认或取消账户关联
+// ConfirmIdentify POST /api/binding，确认或取消账户关联。
 func (h *Handler) ConfirmIdentify(c *gin.Context) {
 	var req ConfirmIdentifyRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -504,15 +491,14 @@ func (h *Handler) ConfirmIdentify(c *gin.Context) {
 	}
 	if !req.Confirm {
 		flow.User = nil
-		h.respondFlow(c, flow, nil, false)
+		h.respondFlow(c, flow, false)
 		return
 	}
 	if err := h.linkIdentifiedUser(ctx, flow); err != nil {
 		h.errorResponse(c, err)
 		return
 	}
-	code, err := h.authorizeAndGenerateCode(ctx, flow)
-	if err != nil {
+	if err := h.authorizeAndGenerateCode(ctx, flow); err != nil {
 		h.errorResponse(c, err)
 		return
 	}
@@ -524,7 +510,7 @@ func (h *Handler) ConfirmIdentify(c *gin.Context) {
 			}
 		})
 	}
-	h.respondFlow(c, flow, code, false)
+	h.respondFlow(c, flow, false)
 }
 
 // --- Token ---
@@ -766,19 +752,28 @@ func (h *Handler) revokeAndClearSSO(c *gin.Context, openID string) {
 // --- Authorize 引用链 ---
 
 func validateAuthorizeRequest(req *types.AuthRequest) *autherrors.AuthError {
-	if strings.Contains(req.ResponseType, "code") {
-		if req.CodeChallenge == "" || req.CodeChallengeMethod == "" {
-			return autherrors.NewInvalidRequest("code_challenge and code_challenge_method are required for authorization code flow")
-		}
-		if req.CodeChallengeMethod != "S256" {
-			return autherrors.NewInvalidRequest("unsupported code_challenge_method, only S256 is supported")
-		}
+	if !validRedirectURISyntax(req.RedirectURI) {
+		return autherrors.NewInvalidRequest("invalid redirect_uri")
+	}
+	if req.ResponseType != "code" {
+		return autherrors.New(http.StatusBadRequest, "unsupported_response_type", "only response_type code is supported")
+	}
+	if !validS256Challenge(req.CodeChallenge) || req.CodeChallengeMethod != "S256" {
+		return autherrors.NewInvalidRequest("a valid S256 code_challenge is required")
+	}
+	if authErr := validateAuthorizationPrompt(req.Prompt); authErr != nil {
+		return authErr
 	}
 	if req.Audience == "" && len(req.Audiences) == 0 {
 		return autherrors.NewInvalidRequest("audience or audiences is required")
 	}
 	if req.Audience != "" && len(req.Audiences) > 0 {
 		return autherrors.NewInvalidRequest("audience and audiences are mutually exclusive")
+	}
+	for audience, settings := range req.Audiences {
+		if audience == "" || settings == nil {
+			return autherrors.NewInvalidRequest("audiences must contain resource identifiers and scope objects")
+		}
 	}
 	return nil
 }
@@ -1138,6 +1133,9 @@ func (h *Handler) handleMainVerification(c *gin.Context, ctx context.Context, ch
 }
 
 func (h *Handler) saveFlow(ctx context.Context, flow *types.AuthFlow) {
+	if flow.State == types.FlowStateCompleted {
+		return
+	}
 	if err := h.authenticateSvc.SaveFlow(ctx, flow); err != nil {
 		logger.Warnf("[Handler] 保存 flow 失败: %v", err)
 	}
@@ -1181,7 +1179,7 @@ func challengeOptions(ch *types.Challenge) any {
 func (h *Handler) tokenForm(c *gin.Context) {
 	var req authorize.TokenRequest
 	if err := c.ShouldBindWith(&req, binding.FormPost); err != nil {
-		h.errorResponse(c, autherrors.NewInvalidRequest(err.Error()))
+		h.tokenErrorResponse(c, autherrors.NewInvalidRequest(err.Error()))
 		return
 	}
 	authentication, err := resolveTokenClientCredentials(c, &req.ClientID)
@@ -1227,7 +1225,7 @@ func (h *Handler) tokenForm(c *gin.Context) {
 func (h *Handler) tokenMultiAudience(c *gin.Context) {
 	var req authorize.MultiAudienceTokenRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		h.errorResponse(c, autherrors.NewInvalidRequest(err.Error()))
+		h.tokenErrorResponse(c, autherrors.NewInvalidRequest(err.Error()))
 		return
 	}
 	authentication, err := resolveTokenClientCredentials(c, &req.ClientID)
@@ -1277,29 +1275,28 @@ func (h *Handler) allowClientOrigin(c *gin.Context, clientID string) bool {
 
 // authorizeAndGenerateCode 准备授权并生成授权码
 // 调用前需确保 flow 已通过 resolveUser 设置好 User 和 Identities
-func (h *Handler) authorizeAndGenerateCode(ctx context.Context, flow *types.AuthFlow) (*cache.AuthorizationCode, error) {
+func (h *Handler) authorizeAndGenerateCode(ctx context.Context, flow *types.AuthFlow) error {
 	// 1. 检查服务的身份要求
 	if err := h.authorizeSvc.CheckIdentityRequirements(ctx, flow); err != nil {
 		logger.Errorf("[Handler] 身份要求检查失败: %v", err)
-		return nil, err
+		return err
 	}
 
 	// 2. 计算 scope 交集
 	grantedScopes, err := h.authorizeSvc.ComputeGrantedScopes(flow)
 	if err != nil {
 		logger.Errorf("[Handler] 计算 scope 失败: %v", err)
-		return nil, err
+		return err
 	}
 	flow.SetAuthorized(grantedScopes)
 
-	// 3. 生成授权码
-	authCode, err := h.authorizeSvc.GenerateAuthCode(ctx, flow)
-	if err != nil {
+	// 3. 生成授权码并回写到 flow.AuthCode
+	if err := h.authorizeSvc.GenerateAuthCode(ctx, flow); err != nil {
 		logger.Errorf("[Handler] 生成授权码失败: %v", err)
-		return nil, autherrors.NewServerError(err.Error())
+		return autherrors.NewServerError(err.Error())
 	}
 
-	return authCode, nil
+	return nil
 }
 
 // --- 错误响应 ---
@@ -1404,23 +1401,9 @@ func (h *Handler) errorResponse(c *gin.Context, err error) {
 	}
 }
 
-// flowErrorResponse 从 AuthFlow 中提取错误并响应
+// flowErrorResponse 将已持久化的终态错误交给统一结果出口。
 func (h *Handler) flowErrorResponse(c *gin.Context, flow *types.AuthFlow) {
-	if flow.Error == nil {
-		h.errorResponse(c, autherrors.NewServerError("unknown error"))
-		return
-	}
-
-	// flow 失效时清除无效的 session cookie
-	if flow.Error.Code == autherrors.CodeFlowNotFound || flow.Error.Code == autherrors.CodeFlowExpired {
-		clearAuthSessionCookie(c)
-	}
-
-	if len(flow.Error.Data) > 0 {
-		c.JSON(flow.Error.HTTPStatus, flow.Error.Data)
-	} else {
-		c.Status(flow.Error.HTTPStatus)
-	}
+	h.respondFlowError(c, flow, flowAuthError(flow))
 }
 
 // ==================== 包级别私有函数 ====================
@@ -1512,7 +1495,6 @@ func getSSOCookie(c *gin.Context) string {
 // AJAX 请求不会自动跟随 300，前端通过 Location header 获取下一步指令
 func actionRedirect(c *gin.Context, location string) {
 	c.Header("Location", location)
-	c.Header("Access-Control-Expose-Headers", "Location")
 	c.Status(http.StatusMultipleChoices)
 }
 
@@ -1619,10 +1601,16 @@ func buildActionURL(actions []string) string {
 	return u.String()
 }
 
-func buildAuthCodeRedirectURL(redirectURI string, authCode *cache.AuthorizationCode) string {
-	location := redirectURI + "?code=" + url.QueryEscape(authCode.Code)
-	if authCode.State != "" {
-		location += "&state=" + url.QueryEscape(authCode.State)
+func buildAuthCodeRedirectURL(redirectURI string, authCode *types.AuthorizationCode) string {
+	u, err := url.Parse(redirectURI)
+	if err != nil {
+		return redirectURI
 	}
-	return location
+	query := u.Query()
+	query.Set("code", authCode.Code)
+	if authCode.State != "" {
+		query.Set("state", authCode.State)
+	}
+	u.RawQuery = query.Encode()
+	return u.String()
 }
