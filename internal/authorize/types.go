@@ -27,7 +27,6 @@ type ClientAuthMethod string
 
 const (
 	ClientAuthMethodNone        ClientAuthMethod = "none"
-	ClientAuthMethodSecretPost  ClientAuthMethod = "client_secret_post"
 	ClientAuthMethodSecretBasic ClientAuthMethod = "client_secret_basic"
 	ClientAuthMethodCAT         ClientAuthMethod = "cat"
 )

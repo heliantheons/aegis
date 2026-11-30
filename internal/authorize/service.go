@@ -266,7 +266,7 @@ func (s *Service) AuthenticateClient(
 	switch authentication.Method {
 	case ClientAuthMethodCAT:
 		return app, nil
-	case ClientAuthMethodSecretBasic, ClientAuthMethodSecretPost:
+	case ClientAuthMethodSecretBasic:
 		if authentication.Credential == "" {
 			return nil, autherrors.NewInvalidClient("client authentication failed")
 		}

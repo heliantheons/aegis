@@ -42,18 +42,18 @@ func TestResolveTokenClientCredentials(t *testing.T) {
 		}
 	})
 
-	t.Run("client secret post", func(t *testing.T) {
+	t.Run("rejects client secret post", func(t *testing.T) {
 		context := tokenContext(url.Values{
 			"client_id":     {"grafana"},
 			"client_secret": {"post-secret"},
 		})
 		clientID := "grafana"
-		authentication, err := resolveTokenClientCredentials(context, &clientID)
-		if err != nil {
-			t.Fatalf("resolveTokenClientCredentials() error = %v", err)
+		_, err := resolveTokenClientCredentials(context, &clientID)
+		if err == nil {
+			t.Fatal("resolveTokenClientCredentials() accepted client_secret in form body")
 		}
-		if authentication.Method != authorize.ClientAuthMethodSecretPost || authentication.Credential != "post-secret" {
-			t.Fatalf("unexpected credentials: method=%q credential=%q", authentication.Method, authentication.Credential)
+		if got := autherrors.ToAuthError(err).Code; got != autherrors.CodeInvalidClient {
+			t.Fatalf("error code = %q, want %q", got, autherrors.CodeInvalidClient)
 		}
 	})
 
@@ -83,7 +83,7 @@ func TestResolveTokenClientCredentials(t *testing.T) {
 		}
 	})
 
-	t.Run("rejects multiple methods", func(t *testing.T) {
+	t.Run("rejects client secret post even with basic auth", func(t *testing.T) {
 		context := tokenContext(url.Values{
 			"client_id":     {"grafana"},
 			"client_secret": {"post-secret"},
@@ -92,26 +92,10 @@ func TestResolveTokenClientCredentials(t *testing.T) {
 		clientID := "grafana"
 		_, err := resolveTokenClientCredentials(context, &clientID)
 		if err == nil {
-			t.Fatal("resolveTokenClientCredentials() accepted multiple authentication methods")
+			t.Fatal("resolveTokenClientCredentials() accepted client_secret in form body")
 		}
-		if got := autherrors.ToAuthError(err).Code; got != autherrors.CodeInvalidRequest {
-			t.Fatalf("error code = %q, want %q", got, autherrors.CodeInvalidRequest)
-		}
-	})
-
-	t.Run("rejects client secret and cat", func(t *testing.T) {
-		context := tokenContext(url.Values{
-			"client_id":     {"grafana"},
-			"client_secret": {"post-secret"},
-		})
-		context.Request.Header.Set("Authorization", "Bearer v4.public.cat")
-		clientID := "grafana"
-		_, err := resolveTokenClientCredentials(context, &clientID)
-		if err == nil {
-			t.Fatal("resolveTokenClientCredentials() accepted client secret and CAT")
-		}
-		if got := autherrors.ToAuthError(err).Code; got != autherrors.CodeInvalidRequest {
-			t.Fatalf("error code = %q, want %q", got, autherrors.CodeInvalidRequest)
+		if got := autherrors.ToAuthError(err).Code; got != autherrors.CodeInvalidClient {
+			t.Fatalf("error code = %q, want %q", got, autherrors.CodeInvalidClient)
 		}
 	})
 
