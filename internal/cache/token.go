@@ -15,41 +15,25 @@ import (
 
 // ==================== AuthCode（Redis）====================
 
-// AuthorizationCode 授权码
-type AuthorizationCode struct {
-	Code      string    `json:"code"`
-	FlowID    string    `json:"flow_id"`
-	State     string    `json:"state"`
-	CreatedAt time.Time `json:"created_at"`
-	ExpiresAt time.Time `json:"expires_at"`
-}
-
-// SetAuthCode 保存授权码
-func (cm *Manager) SetAuthCode(ctx context.Context, code *AuthorizationCode) error {
-	prefix := config.GetCacheKeyPrefix("auth_code")
-
-	ttl := time.Until(code.ExpiresAt)
+// SetAuthCode 以授权码为 key 保存终态 AuthFlow JSON（带 TTL）
+func (cm *Manager) SetAuthCode(ctx context.Context, code string, data []byte, ttl time.Duration) error {
 	if ttl <= 0 {
-		return fmt.Errorf("auth code already expired, ExpiresAt: %v", code.ExpiresAt)
+		return fmt.Errorf("auth code ttl must be positive: %v", ttl)
 	}
-
-	data, err := json.Marshal(code)
-	if err != nil {
-		return err
-	}
-	return cm.redis.Set(ctx, prefix+code.Code, string(data), ttl)
+	prefix := config.GetCacheKeyPrefix("auth_code")
+	return cm.redis.Set(ctx, prefix+code, string(data), ttl)
 }
 
-// GetAuthCode 原子消费授权码（读取并删除，防止重放攻击）
+// ConsumeAuthCode 原子消费授权码并返回终态 AuthFlow JSON（读取并删除，防止重放攻击）
 // 使用 Lua 脚本保证 get-and-delete 的原子性，授权码只能被消费一次
-func (cm *Manager) GetAuthCode(ctx context.Context, code string) (*AuthorizationCode, error) {
+func (cm *Manager) ConsumeAuthCode(ctx context.Context, code string) ([]byte, error) {
 	prefix := config.GetCacheKeyPrefix("auth_code")
 	key := prefix + code
 	// Lua 脚本: 读取 -> 删除 -> 返回数据；不存在则返回 nil
 	script := "local d=redis.call('GET',KEYS[1]) if not d then return nil end redis.call('DEL',KEYS[1]) return d"
 	result, err := cm.redis.Eval(ctx, script, []string{key})
 	if err != nil {
-		// Lua 脚本返回 nil（key 不存在）→ 授权码未找到（已使用或从未存在）
+		// Lua 脚本返回 nil（key 不存在）→ 授权码未找到（已使用或已过期）
 		if errors.Is(err, pkgredis.ErrNil) {
 			logger.Warnf("[Token] 授权码消费失败 - 原因: code 已使用或不存在 (Redis key 不存在)")
 			return nil, ErrAuthCodeNotFound
@@ -64,18 +48,7 @@ func (cm *Manager) GetAuthCode(ctx context.Context, code string) (*Authorization
 		return nil, ErrAuthCodeNotFound
 	}
 
-	var authCode AuthorizationCode
-	if err := json.Unmarshal([]byte(data), &authCode); err != nil {
-		return nil, err
-	}
-
-	if time.Now().After(authCode.ExpiresAt) {
-		logger.Warnf("[Token] 授权码消费失败 - 原因: code 已过期, ExpiresAt: %v", authCode.ExpiresAt)
-		return nil, ErrAuthCodeExpired
-	}
-
-	logger.Infof("[Token] 授权码消费成功 - FlowID: %s, 进入下一阶段校验", authCode.FlowID)
-	return &authCode, nil
+	return []byte(data), nil
 }
 
 // ==================== RefreshToken（Redis）====================

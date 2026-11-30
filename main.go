@@ -135,8 +135,12 @@ func registerAuthRoutes(api *gin.RouterGroup, aegisHandler *auth.Handler, corsOp
 		AllowMethods:  []string{"GET", "OPTIONS"},
 	}
 	public := api.Group("", middleware.Preflight(publicOptions), middleware.CORS(publicOptions))
+	public.GET("/.well-known/openid-configuration", aegisHandler.Discovery)
+	public.GET("/jwks", aegisHandler.JWKS)
 	public.GET("/pubkeys", aegisHandler.PublicKeys)
-	public.OPTIONS("/pubkeys")
+	for _, path := range []string{"/.well-known/openid-configuration", "/jwks", "/pubkeys"} {
+		public.OPTIONS(path)
+	}
 	protocol := api.Group("", middleware.Preflight(middleware.CORSOptions{
 		ResolveOrigin: middleware.AnyOrigin,
 		AllowMethods:  []string{"POST", "OPTIONS"},

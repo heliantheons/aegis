@@ -61,8 +61,9 @@ type AuthFlow struct {
 	GrantedScopes []string `json:"granted_scopes,omitempty"`
 
 	// 额外数据（不序列化，仅在当前请求生命周期内有效）
-	Extra map[string]string `json:"-"`
-	SSO   map[string]string `json:"-"`
+	Extra    map[string]string  `json:"-"`
+	SSO      map[string]string  `json:"-"`
+	AuthCode *AuthorizationCode `json:"-"`
 
 	// 错误状态（发生错误时填充）
 	Error *FlowError `json:"error,omitempty"`
@@ -74,6 +75,12 @@ type FlowError struct {
 	Code        string         `json:"code"`
 	Description string         `json:"description,omitempty"`
 	Data        map[string]any `json:"data,omitempty"`
+}
+
+// AuthorizationCode 授权码（随 AuthFlow 在请求内传递，不持久化；过期时间复用 AuthFlow.ExpiresAt）。
+type AuthorizationCode struct {
+	Code  string `json:"code"`
+	State string `json:"state,omitempty"`
 }
 
 // RequestAudienceScope 授权请求中单个 audience 的 scope 配置
@@ -90,12 +97,12 @@ type AuthorizeRequestBase struct {
 	CodeChallenge       string                 `json:"code_challenge" form:"code_challenge"`
 	CodeChallengeMethod string                 `json:"code_challenge_method" form:"code_challenge_method"`
 	State               string                 `json:"state,omitempty" form:"state"`
-	Scope               binding.SpaceDelimited `json:"scope,omitempty" form:"scope"`
+	Scope               binding.SpaceDelimited `json:"scope,omitempty" form:"scope,parser=encoding.TextUnmarshaler"`
 
 	// OIDC 扩展参数
-	Prompt    binding.SpaceDelimited `json:"prompt,omitempty" form:"prompt"`         // none, login, consent
-	Nonce     string                 `json:"nonce,omitempty" form:"nonce"`           // 防重放攻击
-	LoginHint string                 `json:"login_hint,omitempty" form:"login_hint"` // 登录提示（邮箱/手机）
+	Prompt    binding.SpaceDelimited `json:"prompt,omitempty" form:"prompt,parser=encoding.TextUnmarshaler"` // login
+	Nonce     string                 `json:"nonce,omitempty" form:"nonce"`                                   // 防重放攻击
+	LoginHint string                 `json:"login_hint,omitempty" form:"login_hint"`                         // 登录提示（邮箱/手机）
 }
 
 // AuthRequest 认证请求参数。具体流程由 audience/audiences 的实际数据形态决定。
@@ -106,7 +113,7 @@ type AuthRequest struct {
 	Audience string `json:"audience,omitempty" form:"audience"`
 
 	// 多 audience 扩展（授权阶段指定，token 交换时使用）
-	Audiences map[string]*RequestAudienceScope `json:"audiences,omitempty" form:"-"`
+	Audiences map[string]*RequestAudienceScope `json:"audiences,omitempty" form:"audiences"`
 
 	// 其他扩展参数 - 序列化时平铺到顶层
 	Params map[string]any `json:"-" form:"-"`
@@ -223,8 +230,11 @@ func (r *AuthRequest) GetString(key string) string {
 	return ""
 }
 
-// Set 设置扩展参数
+// Set 设置扩展参数，忽略标准字段。
 func (r *AuthRequest) Set(key string, value any) {
+	if authRequestKnownFields[key] {
+		return
+	}
 	if r.Params == nil {
 		r.Params = make(map[string]any)
 	}
@@ -389,9 +399,18 @@ func (f *AuthFlow) SetAuthorized(grantedScopes []string) {
 	f.GrantedScopes = grantedScopes
 }
 
-// SetCompleted 设置为已完成状态
-func (f *AuthFlow) SetCompleted() {
+// SetCompleted 设置为已完成状态，挂载本次签发的授权码（不持久化），并将过期时间收敛为授权码有效期。
+func (f *AuthFlow) SetCompleted(code string, ttl time.Duration) {
 	f.State = FlowStateCompleted
+	f.ExpiresAt = time.Now().Add(ttl)
+	var state string
+	if f.Request != nil {
+		state = f.Request.State
+	}
+	f.AuthCode = &AuthorizationCode{
+		Code:  code,
+		State: state,
+	}
 }
 
 // AuthErrorInterface 定义 AuthError 的接口，用于解耦

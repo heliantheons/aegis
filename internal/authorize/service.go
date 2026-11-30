@@ -193,28 +193,27 @@ func (s *Service) ComputeGrantedScopes(flow *types.AuthFlow) ([]string, error) {
 	return grantedScopes, nil
 }
 
-// GenerateAuthCode 生成授权码
-func (s *Service) GenerateAuthCode(ctx context.Context, flow *types.AuthFlow) (*cache.AuthorizationCode, error) {
-	now := time.Now()
+// GenerateAuthCode 生成授权码并将终态 AuthFlow 直接持久化到 auth_code:{code}，同时清理登录态 auth_flow:{flowID}。
+func (s *Service) GenerateAuthCode(ctx context.Context, flow *types.AuthFlow) error {
+	prevState, prevExpiresAt := flow.State, flow.ExpiresAt
+	code := types.GenerateAuthorizationCode()
+	flow.SetCompleted(code, s.authCodeExpiresIn)
 
-	code := &cache.AuthorizationCode{
-		Code:      types.GenerateAuthorizationCode(),
-		FlowID:    flow.ID,
-		State:     flow.Request.State,
-		CreatedAt: now,
-		ExpiresAt: now.Add(s.authCodeExpiresIn),
+	data, err := json.Marshal(flow)
+	if err != nil {
+		flow.State, flow.ExpiresAt, flow.AuthCode = prevState, prevExpiresAt, nil
+		return fmt.Errorf("marshal auth flow failed: %w", err)
+	}
+	if err := s.cache.SetAuthCode(ctx, code, data, s.authCodeExpiresIn); err != nil {
+		flow.State, flow.ExpiresAt, flow.AuthCode = prevState, prevExpiresAt, nil
+		return fmt.Errorf("save auth code failed: %w", err)
+	}
+	if err := s.cache.DeleteAuthFlow(ctx, flow.ID); err != nil {
+		logger.Warnf("[Authorize] 清理登录态 flow 失败 - FlowID: %s, Error: %v", flow.ID, err)
 	}
 
-	if err := s.cache.SetAuthCode(ctx, code); err != nil {
-		return nil, fmt.Errorf("save auth code failed: %w", err)
-	}
-
-	// 更新 flow 状态
-	flow.SetCompleted()
-
-	logger.Infof("[Authorize] 生成授权码 - FlowID: %s, Code: %s...", flow.ID, code.Code[:8])
-
-	return code, nil
+	logger.Infof("[Authorize] 生成授权码 - FlowID: %s, Code: %s...", flow.ID, code[:8])
+	return nil
 }
 
 // ==================== Token 交换 ====================
@@ -292,26 +291,16 @@ func clientSecretMatches(verifiers [][sha256.Size]byte, clientSecret string) boo
 // ExchangeAuthCodeForm 授权码交换（form 请求，单/多 audience 由 flow 决定）
 // 单 audience 返回扁平 TokenResponse，多 audience 返回 keyed MultiAudienceTokenResponse
 func (s *Service) ExchangeAuthCodeForm(ctx context.Context, req *TokenRequest) (any, error) {
-	flow, flowID, err := s.resolveAuthCodeFlow(ctx, req)
+	flow, err := s.resolveAuthCodeFlow(ctx, req)
 	if err != nil {
 		return nil, err
 	}
 
 	if len(flow.Request.Audiences) > 0 {
-		resp, err := s.exchangeMultiAudienceAuthCode(ctx, flow)
-		if err != nil {
-			return nil, err
-		}
-		s.asyncCleanupFlow(ctx, flowID)
-		return resp, nil
+		return s.exchangeMultiAudienceAuthCode(ctx, flow)
 	}
 
-	resp, err := s.generateTokens(ctx, flow)
-	if err != nil {
-		return nil, err
-	}
-	s.asyncCleanupFlow(ctx, flowID)
-	return resp, nil
+	return s.generateTokens(ctx, flow)
 }
 
 // ==================== 多 Audience Token 交换 ====================
@@ -447,41 +436,46 @@ func resolveCATClientID(requestedClientID string, clientToken *tokendef.ClientTo
 	return clientID, nil
 }
 
-func (s *Service) resolveAuthCodeFlow(ctx context.Context, req *TokenRequest) (*types.AuthFlow, string, error) {
-	authCode, err := s.cache.GetAuthCode(ctx, req.Code)
+func (s *Service) consumeAuthCodeFlow(ctx context.Context, code string) (*types.AuthFlow, error) {
+	flowData, err := s.cache.ConsumeAuthCode(ctx, code)
 	if err != nil {
 		desc := "invalid authorization code"
 		if errors.Is(err, cache.ErrAuthCodeNotFound) {
 			desc = "authorization code not found or already used"
-		} else if errors.Is(err, cache.ErrAuthCodeExpired) {
-			desc = "authorization code expired"
 		}
 		logger.Warnf("[Token] 阶段1 失败 - %s: %v", desc, err)
-		return nil, "", autherrors.NewInvalidGrant(desc)
-	}
-
-	flowData, err := s.cache.GetAuthFlow(ctx, authCode.FlowID)
-	if err != nil {
-		logger.Warnf("[Token] 阶段2 失败 - Flow 未找到: %v", err)
-		return nil, "", autherrors.NewFlowNotFound("session not found")
+		return nil, autherrors.NewInvalidGrant(desc)
 	}
 
 	var flow types.AuthFlow
 	if err := json.Unmarshal(flowData, &flow); err != nil {
-		return nil, "", fmt.Errorf("unmarshal flow failed: %w", err)
+		return nil, fmt.Errorf("unmarshal flow failed: %w", err)
+	}
+	if flow.IsExpired() {
+		logger.Warnf("[Token] 阶段1 失败 - authorization code expired, FlowID: %s, ExpiresAt: %v", flow.ID, flow.ExpiresAt)
+		return nil, autherrors.NewInvalidGrant("authorization code expired")
+	}
+
+	return &flow, nil
+}
+
+func (s *Service) resolveAuthCodeFlow(ctx context.Context, req *TokenRequest) (*types.AuthFlow, error) {
+	flow, err := s.consumeAuthCodeFlow(ctx, req.Code)
+	if err != nil {
+		return nil, err
 	}
 
 	if req.ClientID != flow.Request.ClientID {
-		return nil, "", autherrors.NewInvalidGrant("client_id mismatch")
+		return nil, autherrors.NewInvalidGrant("client_id mismatch")
 	}
 	if req.RedirectURI != flow.Request.RedirectURI {
-		return nil, "", autherrors.NewInvalidGrant("redirect_uri mismatch")
+		return nil, autherrors.NewInvalidGrant("redirect_uri mismatch")
 	}
 	if !verifyCodeChallenge(flow.Request.CodeChallengeMethod, flow.Request.CodeChallenge, req.CodeVerifier) {
-		return nil, "", autherrors.NewInvalidGrant("invalid code verifier")
+		return nil, autherrors.NewInvalidGrant("invalid code verifier")
 	}
 
-	return &flow, authCode.FlowID, nil
+	return flow, nil
 }
 
 func (s *Service) exchangeMultiAudienceAuthCode(ctx context.Context, flow *types.AuthFlow) (MultiAudienceTokenResponse, error) {
@@ -511,73 +505,12 @@ func (s *Service) exchangeMultiAudienceAuthCode(ctx context.Context, flow *types
 func (s *Service) exchangeAuthorizationCode(ctx context.Context, req *TokenRequest) (*TokenResponse, error) {
 	logger.Infof("[Token] 阶段1: 消费授权码 - client_id: %s", req.ClientID)
 
-	// 1. 原子消费授权码（读取并删除，防止重放）
-	authCode, err := s.cache.GetAuthCode(ctx, req.Code)
-	if err != nil {
-		desc := "invalid authorization code"
-		if errors.Is(err, cache.ErrAuthCodeNotFound) {
-			desc = "authorization code not found or already used"
-		} else if errors.Is(err, cache.ErrAuthCodeExpired) {
-			desc = "authorization code expired"
-		}
-		logger.Warnf("[Token] 阶段1 失败 - %s: %v", desc, err)
-		return nil, autherrors.NewInvalidGrant(desc)
-	}
-
-	logger.Infof("[Token] 阶段2: 加载 AuthFlow - FlowID: %s", authCode.FlowID)
-
-	// 2. 获取 AuthFlow
-	flowData, err := s.cache.GetAuthFlow(ctx, authCode.FlowID)
-	if err != nil {
-		logger.Warnf("[Token] 阶段2 失败 - Flow 未找到: %v", err)
-		return nil, autherrors.NewFlowNotFound("session not found")
-	}
-
-	var flow types.AuthFlow
-	if err := json.Unmarshal(flowData, &flow); err != nil {
-		return nil, fmt.Errorf("unmarshal flow failed: %w", err)
-	}
-
-	logger.Infof("[Token] 阶段3: 校验 client_id, redirect_uri, code_verifier")
-
-	// 3. 验证 client_id
-	if req.ClientID != flow.Request.ClientID {
-		logger.Warnf("[Token] 阶段3 失败 - client_id 不匹配: req=%s, flow=%s", req.ClientID, flow.Request.ClientID)
-		return nil, autherrors.NewInvalidGrant("client_id mismatch")
-	}
-
-	// 4. 验证 redirect_uri
-	if req.RedirectURI != flow.Request.RedirectURI {
-		logger.Warnf("[Token] 阶段3 失败 - redirect_uri 不匹配: req=%q, flow=%q", req.RedirectURI, flow.Request.RedirectURI)
-		return nil, autherrors.NewInvalidGrant("redirect_uri mismatch")
-	}
-
-	// 5. 验证 PKCE
-	if !verifyCodeChallenge(flow.Request.CodeChallengeMethod, flow.Request.CodeChallenge, req.CodeVerifier) {
-		logger.Warnf("[Token] 阶段3 失败 - code_verifier 校验失败")
-		return nil, autherrors.NewInvalidGrant("invalid code verifier")
-	}
-
-	logger.Infof("[Token] 阶段3 通过, 进入签发 token")
-
-	// 6. 生成 Token
-	resp, err := s.generateTokens(ctx, &flow)
+	flow, err := s.resolveAuthCodeFlow(ctx, req)
 	if err != nil {
 		return nil, err
 	}
 
-	// 7. 异步清理 flow
-	s.asyncCleanupFlow(ctx, authCode.FlowID)
-
-	return resp, nil
-}
-
-func (s *Service) asyncCleanupFlow(ctx context.Context, flowID string) {
-	s.pool.GoWithContext(ctx, func(ctx context.Context) {
-		if err := s.cache.DeleteAuthFlow(ctx, flowID); err != nil {
-			logger.Warnf("[Authorize] 清理 flow 失败 - FlowID: %s, Error: %v", flowID, err)
-		}
-	})
+	return s.generateTokens(ctx, flow)
 }
 
 func (s *Service) refreshToken(ctx context.Context, req *TokenRequest) (*TokenResponse, error) {
@@ -725,32 +658,26 @@ func (s *Service) generateAccessToken(
 	}, nil
 }
 
-// generateIDToken 签发 OIDC ID Token（v4.public，域密钥签名，不加密）
-// aud = client_id（OIDC Core §2: id_token 的 audience 是 relying party 的 client_id）
+// generateIDToken 使用独立的 OIDC JWT 签发路径，aud 为登录客户端。
 func (s *Service) generateIDToken(ctx context.Context, flow *types.AuthFlow) (string, error) {
-	scopes := parseScopeSet(strings.Join(flow.GrantedScopes, " "))
-
-	idtBuilder := token.NewIDTokenBuilder()
-
-	if scopes[ScopeProfile] {
-		idtBuilder.Nickname(flow.User.GetNickname()).Picture(flow.User.GetPicture())
-	}
-	if flow.Request.Nonce != "" {
-		idtBuilder.Nonce(flow.Request.Nonce)
-	}
-
 	idTokenExpiresIn := uintSecToDuration(flow.Application.IDTokenExpiresIn)
 	if idTokenExpiresIn == 0 {
 		idTokenExpiresIn = time.Hour
 	}
-	idt := token.NewClaimsBuilder().
-		Issuer(s.tokenSvc.GetIssuer()).
-		Subject(flow.User.OpenID).
-		Audience(flow.Application.AppID).
-		ExpiresIn(idTokenExpiresIn).
-		Build(idtBuilder)
-
-	return s.tokenSvc.Issue(ctx, idt)
+	claims := token.NewIDTokenClaims(flow.User.OpenID, flow.Application.AppID, idTokenExpiresIn)
+	claims.Nonce = flow.Request.Nonce
+	scopes := parseScopeSet(strings.Join(flow.GrantedScopes, " "))
+	if scopes[ScopeProfile] {
+		claims.Nickname = flow.User.GetNickname()
+		claims.Picture = flow.User.GetPicture()
+	}
+	if scopes[ScopeEmail] {
+		claims.Email = flow.User.GetEmail()
+	}
+	if scopes[ScopePhone] {
+		claims.PhoneNumber = flow.User.GetPhone()
+	}
+	return s.tokenSvc.IssueIDToken(ctx, claims)
 }
 
 func (s *Service) createRefreshToken(ctx context.Context, flow *types.AuthFlow, scope string) (*cache.RefreshToken, error) {
@@ -817,57 +744,30 @@ func (s *Service) cleanupOldRefreshTokens(ctx context.Context, openid, clientID 
 func (s *Service) exchangeMultiAudienceAuthorizationCode(ctx context.Context, req *MultiAudienceTokenRequest) (MultiAudienceTokenResponse, error) {
 	logger.Infof("[Token] 阶段1: 消费授权码(多audience) - client_id: %s", req.ClientID)
 
-	// 1. 原子消费授权码
-	authCode, err := s.cache.GetAuthCode(ctx, req.Code)
+	flow, err := s.consumeAuthCodeFlow(ctx, req.Code)
 	if err != nil {
-		desc := "invalid authorization code"
-		if errors.Is(err, cache.ErrAuthCodeNotFound) {
-			desc = "authorization code not found or already used"
-		} else if errors.Is(err, cache.ErrAuthCodeExpired) {
-			desc = "authorization code expired"
-		}
-		logger.Warnf("[Token] 阶段1 失败(多audience) - %s: %v", desc, err)
-		return nil, autherrors.NewInvalidGrant(desc)
-	}
-
-	logger.Infof("[Token] 阶段2: 加载 AuthFlow - FlowID: %s", authCode.FlowID)
-
-	// 2. 获取 AuthFlow
-	flowData, err := s.cache.GetAuthFlow(ctx, authCode.FlowID)
-	if err != nil {
-		logger.Warnf("[Token] 阶段2 失败 - Flow 未找到: %v", err)
-		return nil, autherrors.NewFlowNotFound("session not found")
-	}
-
-	var flow types.AuthFlow
-	if err := json.Unmarshal(flowData, &flow); err != nil {
-		return nil, fmt.Errorf("unmarshal flow failed: %w", err)
-	}
-
-	logger.Infof("[Token] 阶段3: 校验 client_id, redirect_uri, code_verifier")
-
-	// 3. 验证 client_id、redirect_uri、PKCE、用户
-	if err := validateMultiAudienceExchange(req, &flow); err != nil {
-		logger.Warnf("[Token] 阶段3 失败(多audience): %v", err)
 		return nil, err
 	}
 
-	logger.Infof("[Token] 阶段3 通过(多audience), 进入签发 token")
+	logger.Infof("[Token] 阶段2: 校验 client_id, redirect_uri, code_verifier - FlowID: %s", flow.ID)
+
+	if err := validateMultiAudienceExchange(req, flow); err != nil {
+		logger.Warnf("[Token] 阶段2 失败(多audience): %v", err)
+		return nil, err
+	}
 
 	audiences, err := resolveAudiences(req.Audiences, flow.Request.Audiences)
 	if err != nil {
 		return nil, err
 	}
 
-	// 7. 为每个 audience 签发独立的 token
-	resp, err := s.generateMultiAudienceTokens(ctx, &flow, audiences)
+	resp, err := s.generateMultiAudienceTokens(ctx, flow, audiences)
 	if err != nil {
 		return nil, err
 	}
 
-	// 8. scope 包含 openid 时签发 id_token（per-client，所有 audience 共享）
 	if helpers.ContainsScope(flow.GrantedScopes, ScopeOpenID) {
-		idTokenStr, err := s.generateIDToken(ctx, &flow)
+		idTokenStr, err := s.generateIDToken(ctx, flow)
 		if err != nil {
 			return nil, err
 		}
@@ -875,9 +775,6 @@ func (s *Service) exchangeMultiAudienceAuthorizationCode(ctx context.Context, re
 			tokenResp.IDToken = idTokenStr
 		}
 	}
-
-	// 9. 异步清理 flow
-	s.asyncCleanupFlow(ctx, authCode.FlowID)
 
 	return resp, nil
 }

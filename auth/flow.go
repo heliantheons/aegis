@@ -10,41 +10,43 @@ import (
 	"github.com/heliantheon/aegis/config"
 	autherrors "github.com/heliantheon/aegis/errors"
 	"github.com/heliantheon/aegis/internal/authenticator/idp"
-	"github.com/heliantheon/aegis/internal/cache"
 	"github.com/heliantheon/aegis/internal/token"
 	"github.com/heliantheon/aegis/internal/types"
 	"github.com/heliantheon/aegis/models"
 	"github.com/heliantheon/common/logger"
 )
 
-// prepareAuthorization 校验应用、回调、服务与连接配置并创建 AuthFlow。
+// prepareAuthorization 先校验基础参数，再查应用、回调白名单与授权范围并创建 AuthFlow。
 func (h *Handler) prepareAuthorization(ctx context.Context, req *types.AuthRequest) (*types.AuthFlow, error) {
+	if req.Audience == "" && len(req.Audiences) == 0 {
+		req.Audience = config.GetOIDCDefaultAudience()
+	}
 	if authErr := validateAuthorizeRequest(req); authErr != nil {
+		return nil, authErr
+	}
+	audiences, authErr := collectAudiences(req)
+	if authErr != nil {
 		return nil, authErr
 	}
 	app, err := h.provisionSvc.GetApplication(ctx, req.ClientID)
 	if err != nil {
 		return nil, autherrors.NewClientNotFoundf("application not found: %s", req.ClientID)
 	}
-	if !app.ValidateAllowedRedirectURI(req.RedirectURI) {
+	if !validAuthorizationRedirect(app, req.RedirectURI) {
 		return nil, autherrors.NewInvalidRequest("invalid redirect_uri")
 	}
 	flow := types.NewAuthFlow(req, time.Duration(config.GetCookieMaxAge())*time.Second, config.GetAuthFlowMaxLifetime())
 	flow.Application = app
-	audiences, authErr := collectAudiences(req)
-	if authErr != nil {
-		return flow, authErr
-	}
 	services, authErr := h.validateAudiences(ctx, req.ClientID, audiences)
 	if authErr != nil {
-		return flow, authErr
+		return nil, authErr
 	}
 	idpConfigs, err := h.provisionSvc.ListApplicationIDPConfigs(ctx, req.ClientID)
 	if err != nil {
-		return flow, autherrors.NewServerError("query idp configs failed")
+		return nil, autherrors.NewServerError("query idp configs failed")
 	}
 	if len(idpConfigs) == 0 {
-		return flow, autherrors.NewNoConnectionAvailable("")
+		return nil, autherrors.NewNoConnectionAvailable("")
 	}
 	if len(req.Audiences) > 0 {
 		flow.Services = services
@@ -194,44 +196,44 @@ func (h *Handler) linkIdentifiedUser(ctx context.Context, flow *types.AuthFlow) 
 	return nil
 }
 
-func (h *Handler) respondAuthorize(c *gin.Context, flow *types.AuthFlow, authCode *cache.AuthorizationCode) {
+func (h *Handler) respondAuthorize(c *gin.Context, flow *types.AuthFlow) {
 	switch flow.State {
 	case types.FlowStateInitialized:
 		setAuthSessionCookie(c, flow.ID)
 		actionRedirect(c, config.GetEndpointLogin())
 	case types.FlowStateCompleted:
-		if authCode == nil {
-			h.respondAuthorizeError(c, flow, autherrors.NewServerError("completed authentication has no authorization code"))
+		if flow.AuthCode == nil {
+			h.respondAuthorizeError(c, autherrors.NewServerError("completed authentication has no authorization code"))
 			return
 		}
 		if len(flow.SSO) > 0 {
 			h.issueSSOCookie(c, c.Request.Context(), flow)
 		}
-		actionRedirect(c, buildAuthCodeRedirectURL(flow.Request.RedirectURI, authCode))
+		actionRedirect(c, buildAuthCodeRedirectURL(flow.Request.RedirectURI, flow.AuthCode))
 	default:
-		h.respondAuthorizeError(c, flow, autherrors.NewServerError("authentication flow has no response outcome"))
+		h.respondAuthorizeError(c, autherrors.NewServerError("authentication flow has no response outcome"))
 	}
 }
 
-func (h *Handler) respondAuthorizeError(c *gin.Context, _ *types.AuthFlow, err error) {
+func (h *Handler) respondAuthorizeError(c *gin.Context, err error) {
 	authErr := autherrors.ToAuthError(err)
 	c.JSON(authErr.HTTPStatus, gin.H{"error": authErr.Code, "error_description": authErr.Description})
 }
 
-// respondFlow 根据 flow.State 与可选的 authCode 统一交付认证结果。
+// respondFlow 根据 flow.State 统一交付认证结果。
 // browser 为 true 时使用 HTTP 303 浏览器跳转，否则使用 HTTP 300 动作指令。
-func (h *Handler) respondFlow(c *gin.Context, flow *types.AuthFlow, authCode *cache.AuthorizationCode, browser bool) {
+func (h *Handler) respondFlow(c *gin.Context, flow *types.AuthFlow, browser bool) {
 	switch flow.State {
 	case types.FlowStateInitialized:
 		h.respondPendingFlow(c, flow, browser)
 	case types.FlowStateCompleted:
-		if authCode == nil {
+		if flow.AuthCode == nil {
 			h.errorResponse(c, autherrors.NewServerError("completed authentication has no authorization code"))
 			return
 		}
 		h.issueSSOCookie(c, c.Request.Context(), flow)
 		clearAuthSessionCookie(c)
-		location := buildAuthCodeRedirectURL(flow.Request.RedirectURI, authCode)
+		location := buildAuthCodeRedirectURL(flow.Request.RedirectURI, flow.AuthCode)
 		if browser {
 			browserRedirect(c, location)
 		} else {
