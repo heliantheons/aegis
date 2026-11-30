@@ -1318,23 +1318,12 @@ func resolveTokenClientCredentials(
 	c *gin.Context,
 	clientID *string,
 ) (authorize.ClientAuthentication, error) {
-	bodySecret, hasBodySecret := c.GetPostForm("client_secret")
+	if _, hasBodySecret := c.GetPostForm("client_secret"); hasBodySecret {
+		return authorize.ClientAuthentication{}, autherrors.NewInvalidClient("client_secret_post is not supported")
+	}
 	headerAuthentication, hasHeaderAuthentication, err := resolveTokenAuthorizationHeader(c, clientID)
 	if err != nil {
 		return authorize.ClientAuthentication{}, err
-	}
-	if hasBodySecret && hasHeaderAuthentication {
-		return authorize.ClientAuthentication{}, autherrors.NewInvalidRequest("multiple client authentication methods")
-	}
-
-	if hasBodySecret {
-		if *clientID == "" {
-			return authorize.ClientAuthentication{}, autherrors.NewInvalidClient("client_id is required")
-		}
-		return authorize.ClientAuthentication{
-			Method:     authorize.ClientAuthMethodSecretPost,
-			Credential: bodySecret,
-		}, nil
 	}
 	if hasHeaderAuthentication {
 		return headerAuthentication, nil
