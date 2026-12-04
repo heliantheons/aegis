@@ -615,3 +615,45 @@ type + channel_type + channel 统一了请求结构。不需要为每种验证�
 ### 15.13 为什么依赖注入保证完整性而非运行时检查
 
 所有 Service 依赖通过 wire 注入，启动时 fail-fast。如果 challengeSvc 为 nil 说明配置有误，不应带病运行到请求阶段。Handler 不做任何 `if svc == nil` 防御检查。
+
+
+---
+
+## 16. 异步发信与 Challenge 领域事件
+
+为避免在认证请求里同步阻塞等待 SMTP 投递，同时让下游审计、风控等服务以零耦合方式订阅验证行为，Aegis 将**发信命令**与**领域事实事件**拆分为两条边界：
+
+### 16.1 邮件验证码异步投递（Chaos `POST /api/mail`）
+
+- 当配置了 `[mail.chaos] endpoint`（环境变量 `AEGIS_MAIL_CHAOS_ENDPOINT`）时，`EmailOTPProvider` 使用 `internal/mail.ChaosSender`：
+  - 使用 Aegis 自身 `token.Service` 签发短时 `ServiceAccessToken`（`scope: mail:send`，`audience: chaos`）；
+  - 携带 `Idempotency-Key: <challenge_id>` 调用 `POST <endpoint>/api/mail`，传入 `to`、`template_id`（`otp_login` 等场景名）、`variables.code` 及 `expires_at`；
+  - Chaos 校验模板并投递内部投递事件至 Knative Broker 后立即返回 `202 Accepted`，后续由 Chaos 异步消费完成 SMTP 发送与重试。
+- 验证码明文 `code` 只经过 Aegis → Chaos 的私密投递通道，不进入公共领域事件总线。
+- 未配置 `[mail.chaos] endpoint` 时保持兼容，回退至直接 SMTP（`internal/mail.SMTPAdapter`）。
+
+### 16.2 Challenge 领域事件（CloudEvents v1.0 → Knative Broker）
+
+当配置了 `[eventing] broker-url`（环境变量 `AEGIS_EVENTING_BROKER_URL`）时，Aegis 通过 `internal/events.BrokerPublisher` 异步向 Knative Broker 发布标准 CloudEvents v1.0（`Content-Type: application/cloudevents+json`），失败仅记日志不阻塞认证主链路：
+
+| 事件类型 (`type`) | 触发时机 |
+| --- | --- |
+| `com.heliantheon.aegis.challenge.initiated.v1` | Challenge 发起并落盘成功 |
+| `com.heliantheon.aegis.challenge.verified.v1` | Challenge 主验证通过并签发 ChallengeToken |
+| `com.heliantheon.aegis.challenge.failed.v1` | Challenge 主验证失败（`reason`: `verify_error` / `invalid_proof`） |
+
+事件载荷（`data`）保留原始业务标识（如 `channel`、`ip`）供集群内审计/风控服务检索和聚合，**严禁包含验证码明文或原始 proof**（脱敏由日志输出或前端展示层负责）：
+
+```json
+{
+  "challenge_id": "ch_...",
+  "client_id": "atlas",
+  "audience": "iris",
+  "type": "staff:verify",
+  "channel_type": "email-code",
+  "channel": "heliannuuthus@gmail.com",
+  "ip": "203.0.113.10",
+  "reason": "",
+  "occurred_at": "2026-12-04T08:07:13Z"
+}
+```

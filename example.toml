@@ -90,12 +90,28 @@ rp-display-name = "Helios Auth"
 rp-origins = ["https://aegis.heliannuuthus.com"]
 
 [mail]
+# 直接 SMTP 发信配置（当未配置 [mail.chaos] endpoint 时作为回退使用）。
 provider = "qq-exmail"
 host = "smtp.exmail.qq.com"
 port = 465
 use-ssl = true
 username = ""
 password = ""
+
+[mail.chaos]
+# 推荐：委托 Chaos POST /api/mail 异步投递验证码邮件（设置 endpoint 后无需配置 SMTP 凭据）。
+# 环境变量：AEGIS_MAIL_CHAOS_ENDPOINT
+endpoint = ""
+audience = "chaos"
+client-id = "chaos"
+timeout = "5s"
+
+[eventing]
+# 可选：Knative Eventing Broker 地址，用于发布脱敏后的 Challenge 领域事件（供审计/风控订阅）。
+# 环境变量：AEGIS_EVENTING_BROKER_URL
+broker-url = ""
+source = "urn:heliantheon:aegis:challenge"
+timeout = "3s"
 
 [sso]
 # 由 scripts/initialize-hermes.py 生成。
