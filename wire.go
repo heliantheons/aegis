@@ -86,7 +86,7 @@ func initializeAegis(hermesClient *hermes.Client, cacheManager *cache.Manager) (
 	authenticateSvc := authenticate.NewService(cacheManager, ac)
 	authorizeSvc := authorize.NewService(cacheManager, hermesClient, userService, tokenSvc, pool, 5*time.Minute)
 	challengeSvc := challenge.NewService(cacheManager, registry)
-	profileHandler := profile.NewHandler(hermesClient, mfaSvc, tokenSvc, cacheManager, config.GetIrisAudience())
+	profileHandler := profile.NewHandler(hermesClient, mfaSvc)
 
 	eventPublisher, err := initEventPublisher(pool)
 	if err != nil {
