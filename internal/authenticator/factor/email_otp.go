@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/mail"
+	"time"
 
 	"github.com/heliantheon/aegis/internal/cache"
 	"github.com/heliantheon/aegis/internal/types"
@@ -13,10 +14,19 @@ import (
 
 var _ Provider = (*EmailOTPProvider)(nil)
 
+// SendCodeRequest 验证码邮件发送请求
+type SendCodeRequest struct {
+	ChallengeID string
+	Email       string
+	Code        string
+	Scene       string
+	ExpiresAt   time.Time
+}
+
 // EmailSender 邮件发送接口
-// scene 由业务层根据 challenge.Type 映射，Sender 实现按 scene 选择模板渲染
+// Scene 由业务层根据 challenge.Type 映射，Sender 实现按 Scene 选择模板渲染或委托 Chaos 异步投递
 type EmailSender interface {
-	SendCode(ctx context.Context, email, code, scene string) error
+	SendCode(ctx context.Context, req SendCodeRequest) error
 }
 
 // EmailOTPProvider 邮件验证码认证因子 Provider
@@ -96,7 +106,13 @@ func (p *EmailOTPProvider) sendOTP(ctx context.Context, ch *types.Challenge) err
 	}
 
 	if p.emailSender != nil {
-		if err := p.emailSender.SendCode(ctx, ch.Channel, code, otpScene(ch.Type)); err != nil {
+		if err := p.emailSender.SendCode(ctx, SendCodeRequest{
+			ChallengeID: ch.ID,
+			Email:       ch.Channel,
+			Code:        code,
+			Scene:       otpScene(ch.Type),
+			ExpiresAt:   ch.ExpiresAt,
+		}); err != nil {
 			logger.Errorf("[EmailOTP] 发送邮件失败: %v", err)
 			return err
 		}

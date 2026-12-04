@@ -26,6 +26,8 @@ import (
 	"github.com/heliantheon/aegis/internal/authorize"
 	"github.com/heliantheon/aegis/internal/cache"
 	"github.com/heliantheon/aegis/internal/challenge"
+	"github.com/heliantheon/aegis/internal/events"
+	internalmail "github.com/heliantheon/aegis/internal/mail"
 	internalmfa "github.com/heliantheon/aegis/internal/mfa"
 	"github.com/heliantheon/aegis/internal/provision"
 	"github.com/heliantheon/aegis/internal/token"
@@ -34,6 +36,7 @@ import (
 	"github.com/heliantheon/aegis/rpc/hermes"
 	"github.com/heliantheon/common/accessctl"
 	"github.com/heliantheon/common/async"
+	commoneventing "github.com/heliantheon/common/eventing"
 	"github.com/heliantheon/common/logger"
 	"github.com/heliantheon/common/mail"
 	"github.com/heliantheon/common/throttle"
@@ -54,7 +57,7 @@ func initializeAegis(hermesClient *hermes.Client, cacheManager *cache.Manager) (
 	tokenSvc := token.NewService(cacheManager, domainSign, domainVerify, serviceKey, appVerify)
 	logger.Info("[Auth] Token Service 初始化完成")
 
-	emailSender, err := initMailSender()
+	emailSender, err := initMailSender(tokenSvc)
 	if err != nil {
 		return nil, err
 	}
@@ -85,7 +88,13 @@ func initializeAegis(hermesClient *hermes.Client, cacheManager *cache.Manager) (
 	challengeSvc := challenge.NewService(cacheManager, registry)
 	profileHandler := profile.NewHandler(hermesClient, mfaSvc)
 
+	eventPublisher, err := initEventPublisher(pool)
+	if err != nil {
+		return nil, err
+	}
+
 	handler := auth.NewHandler(authenticateSvc, authorizeSvc, challengeSvc, userService, provisionSvc, tokenSvc, profileHandler, pool)
+	handler.SetEventPublisher(eventPublisher)
 	logger.Info("[Auth] 模块初始化完成")
 	return handler, nil
 }
@@ -186,7 +195,7 @@ func initProviders(cacheManager *cache.Manager, hermesClient *hermes.Client) (*w
 }
 
 // initRegistry 初始化全局 Registry（注册胶水层 Authenticator）
-func initRegistry(hermesClient *hermes.Client, cacheManager *cache.Manager, emailSender *mail.Sender, totpVerifier factor.TOTPVerifier, webauthnSvc *webauthn.Service, captchaVerifier captcha.Verifier, ac *accessctl.Manager, tokenVerifier authenticate.ChallengeTokenVerifier) *authenticator.Registry {
+func initRegistry(hermesClient *hermes.Client, cacheManager *cache.Manager, emailSender factor.EmailSender, totpVerifier factor.TOTPVerifier, webauthnSvc *webauthn.Service, captchaVerifier captcha.Verifier, ac *accessctl.Manager, tokenVerifier authenticate.ChallengeTokenVerifier) *authenticator.Registry {
 	registry := authenticator.NewRegistry()
 
 	// ==================== IDP Authenticators ====================
@@ -235,8 +244,24 @@ func initCaptchaVerifier() (captcha.Verifier, error) {
 	return captcha.NewTurnstileVerifier(siteKey, secretKey), nil
 }
 
-// initMailSender 初始化邮件发送器
-func initMailSender() (*mail.Sender, error) {
+// initMailSender 初始化邮件发送器（优先使用 Chaos 异步发信，未配置时回退到直接 SMTP）
+func initMailSender(tokenIssuer internalmail.TokenIssuer) (factor.EmailSender, error) {
+	if config.IsChaosMailEnabled() {
+		chaosCfg := config.GetChaosMailConfig()
+		sender, err := internalmail.NewChaosSender(internalmail.ChaosSenderConfig{
+			Endpoint:    chaosCfg.Endpoint,
+			Audience:    chaosCfg.Audience,
+			ClientID:    chaosCfg.ClientID,
+			Timeout:     chaosCfg.Timeout,
+			TokenIssuer: tokenIssuer,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("创建 Chaos 邮件发送器失败: %w", err)
+		}
+		logger.Infof("[Auth] Chaos 异步邮件发送器初始化完成: %s (audience=%s)", chaosCfg.Endpoint, chaosCfg.Audience)
+		return sender, nil
+	}
+
 	cfg := config.GetMailConfig()
 
 	sender, err := mail.NewSender(&mail.SenderConfig{
@@ -254,7 +279,27 @@ func initMailSender() (*mail.Sender, error) {
 	if verifyOptionalDependency(ctx, "[Auth] 邮件发送器", sender.Verify) {
 		logger.Infof("[Auth] 邮件连接池初始化成功: %s:%d", cfg.Host, cfg.Port)
 	}
-	return sender, nil
+	return internalmail.NewSMTPAdapter(sender), nil
+}
+
+// initEventPublisher 初始化领域事件发布器（未配置 eventing.endpoint 时使用空实现）
+func initEventPublisher(pool *async.Pool) (events.Publisher, error) {
+	cfg := config.GetEventingConfig()
+	bus, err := commoneventing.NewFromConfig(
+		config.Cfg(),
+		events.DefaultSource,
+		commoneventing.WithPool(pool),
+		commoneventing.WithErrorHandler(func(ev commoneventing.Event, pubErr error) {
+			logger.Warnf("[Events] 发布领域事件失败: type=%s subject=%s err=%v", ev.Type(), ev.Subject(), pubErr)
+		}),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("创建领域事件发布器失败: %w", err)
+	}
+	if cfg.Enabled() {
+		logger.Infof("[Auth] 领域事件发布器初始化完成: %s (source=%s)", cfg.Endpoint, cfg.Source)
+	}
+	return events.NewChallengePublisher(bus), nil
 }
 
 func verifyOptionalDependency(ctx context.Context, name string, verify func(context.Context) error) bool {

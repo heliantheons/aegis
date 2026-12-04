@@ -22,6 +22,7 @@ import (
 	"github.com/heliantheon/aegis/internal/authenticator/idp"
 	"github.com/heliantheon/aegis/internal/authorize"
 	"github.com/heliantheon/aegis/internal/challenge"
+	"github.com/heliantheon/aegis/internal/events"
 	"github.com/heliantheon/aegis/internal/provision"
 	"github.com/heliantheon/aegis/internal/token"
 	"github.com/heliantheon/aegis/internal/types"
@@ -46,6 +47,7 @@ type Handler struct {
 	tokenSvc        *token.Service
 	profileHandler  *profile.Handler
 	pool            *async.Pool
+	events          events.Publisher
 }
 
 // NewHandler 创建认证处理器
@@ -68,12 +70,22 @@ func NewHandler(
 		tokenSvc:        tokenSvc,
 		profileHandler:  profileHandler,
 		pool:            pool,
+		events:          events.NewNoopPublisher(),
 	}
 }
 
 // Profile 返回用户信息处理器
 func (h *Handler) Profile() *profile.Handler {
 	return h.profileHandler
+}
+
+// SetEventPublisher 配置领域事件发布器（传入 nil 时退回空实现）
+func (h *Handler) SetEventPublisher(publisher events.Publisher) {
+	if publisher == nil {
+		h.events = events.NewNoopPublisher()
+		return
+	}
+	h.events = publisher
 }
 
 // RequireClientAuth 要求客户端认证（验证 CT）。
@@ -1092,11 +1104,13 @@ func (h *Handler) handlePrerequisiteVerification(c *gin.Context, ctx context.Con
 func (h *Handler) handleMainVerification(c *gin.Context, ctx context.Context, ch *types.Challenge, req *challenge.VerifyRequest) {
 	verified, err := h.challengeSvc.Verify(ctx, ch, req)
 	if err != nil {
+		h.eventPublisher().PublishChallengeFailed(ctx, ch, c.ClientIP(), "verify_error")
 		h.errorResponse(c, err)
 		return
 	}
 
 	if !verified {
+		h.eventPublisher().PublishChallengeFailed(ctx, ch, c.ClientIP(), "invalid_proof")
 		h.errorResponse(c, autherrors.NewInvalidRequest("verification failed"))
 		return
 	}
@@ -1125,6 +1139,7 @@ func (h *Handler) handleMainVerification(c *gin.Context, ctx context.Context, ch
 		h.errorResponse(c, autherrors.NewServerErrorf("issue challenge token: %v", err))
 		return
 	}
+	h.eventPublisher().PublishChallengeVerified(ctx, ch, c.ClientIP())
 	c.JSON(http.StatusOK, &challenge.VerifyResponse{
 		Verified:       true,
 		ChallengeToken: tokenStr,
@@ -1165,7 +1180,18 @@ func (h *Handler) initiateChallenge(ctx context.Context, ch *types.Challenge) er
 	if err := h.challengeSvc.Initiate(ctx, ch); err != nil {
 		return err
 	}
-	return h.challengeSvc.Save(ctx, ch)
+	if err := h.challengeSvc.Save(ctx, ch); err != nil {
+		return err
+	}
+	h.eventPublisher().PublishChallengeInitiated(ctx, ch, ch.IP)
+	return nil
+}
+
+func (h *Handler) eventPublisher() events.Publisher {
+	if h.events == nil {
+		return events.NewNoopPublisher()
+	}
+	return h.events
 }
 
 func challengeOptions(ch *types.Challenge) any {

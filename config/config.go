@@ -9,6 +9,7 @@ import (
 	"time"
 
 	baseconfig "github.com/heliantheon/common/config"
+	commoneventing "github.com/heliantheon/common/eventing"
 )
 
 // Aegis 配置 Key 常量
@@ -49,12 +50,15 @@ func Cfg() *baseconfig.Cfg {
 // Validate 校验 Aegis 所有必需模块的启动配置。
 func Validate() error {
 	var errs []error
-	for _, key := range []string{
+	requiredKeys := []string{
 		"redis.url", "aegis.endpoint", "vchan.captcha.turnstile.app_id",
 		"vchan.captcha.turnstile.secret", "mfa.webauthn.rp-id",
-		"mail.host", "mail.port", "mail.username", "mail.password", "sso.master-key",
-		"iris.audience", "iris.secret-key",
-	} {
+		"sso.master-key", "iris.audience", "iris.secret-key",
+	}
+	if !IsChaosMailEnabled() {
+		requiredKeys = append(requiredKeys, "mail.host", "mail.port", "mail.username", "mail.password")
+	}
+	for _, key := range requiredKeys {
 		if strings.TrimSpace(Cfg().GetString(key)) == "" {
 			errs = append(errs, fmt.Errorf("必需配置 %s 未设置", key))
 		}
@@ -80,6 +84,12 @@ func Validate() error {
 		errs = append(errs, err)
 	}
 	if err := validateOIDCIssuer(); err != nil {
+		errs = append(errs, err)
+	}
+	if err := validateChaosMailConfig(); err != nil {
+		errs = append(errs, err)
+	}
+	if err := validateEventingConfig(); err != nil {
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
@@ -635,6 +645,78 @@ type MailConfig struct {
 	UseSSL   bool
 	Username string
 	Password string
+}
+
+// ChaosMailConfig Chaos 异步发信配置（配置 endpoint 后优先走 Chaos POST /api/mail）
+type ChaosMailConfig struct {
+	Endpoint string
+	Audience string
+	ClientID string
+	Timeout  time.Duration
+}
+
+// GetChaosMailConfig 获取 Chaos 异步发信配置
+func GetChaosMailConfig() *ChaosMailConfig {
+	c := Cfg()
+	audience := strings.TrimSpace(c.GetString("mail.chaos.audience"))
+	if audience == "" {
+		audience = "chaos"
+	}
+	clientID := strings.TrimSpace(c.GetString("mail.chaos.client-id"))
+	if clientID == "" {
+		clientID = "chaos"
+	}
+	timeout := c.GetDuration("mail.chaos.timeout")
+	if timeout <= 0 {
+		timeout = 5 * time.Second
+	}
+	return &ChaosMailConfig{
+		Endpoint: strings.TrimRight(strings.TrimSpace(c.GetString("mail.chaos.endpoint")), "/"),
+		Audience: audience,
+		ClientID: clientID,
+		Timeout:  timeout,
+	}
+}
+
+// IsChaosMailEnabled 是否启用 Chaos 异步发信
+func IsChaosMailEnabled() bool {
+	return GetChaosMailConfig().Endpoint != ""
+}
+
+func validateChaosMailConfig() error {
+	cfg := GetChaosMailConfig()
+	if cfg.Endpoint == "" {
+		return nil
+	}
+	return validateHTTPURL("mail.chaos.endpoint", cfg.Endpoint)
+}
+
+// ==================== Eventing 配置 ====================
+
+// DefaultEventingSource Aegis Challenge 领域事件默认 Source URN
+const DefaultEventingSource = "urn:heliantheon:aegis:challenge"
+
+// GetEventingConfig 获取领域事件发布配置（[eventing] endpoint / source / timeout）
+func GetEventingConfig() commoneventing.Config {
+	return commoneventing.LoadConfig(Cfg(), DefaultEventingSource)
+}
+
+func validateEventingConfig() error {
+	return GetEventingConfig().Validate()
+}
+
+func validateHTTPURL(key, raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("%s 格式无效: %w", key, err)
+	}
+	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return fmt.Errorf("%s 必须是有效的 http/https URL", key)
+	}
+	if u.User != nil || u.Fragment != "" {
+		return fmt.Errorf("%s 不允许包含用户信息或 fragment", key)
+	}
+	return nil
 }
 
 // mailProviderDefaults 邮件服务商默认配置
