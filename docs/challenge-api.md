@@ -66,7 +66,7 @@
 | type | 含义 | 用途 |
 |------|------|------|
 | `login` | 登录验证 | delegate 登录场景 |
-| `forget_password` | 忘记密码 | 密码重置前的身份确认 |
+| `reset_password` | 重置密码 | 密码重置前的身份确认（签发给 Iris 的 ChallengeToken 可提交至 `POST /api/password/reset` 或 `POST /api/profile/password/reset`） |
 | `bind_phone` | 绑定手机号 | 个人中心绑定操作 |
 | `bind_email` | 绑定邮箱 | 个人中心绑定操作 |
 | 业务自定义 | ... | 按需扩展 |

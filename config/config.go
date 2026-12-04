@@ -238,6 +238,7 @@ func GetCacheKeyPrefix(cacheType string) string {
 		"user_token":                   "auth:user:rt:",
 		"otp":                          "auth:otp:",
 		"challenge":                    "auth:ch:",
+		"challenge_token":              "auth:ch:tok:",
 		"totp_enrollment":              "totp:enrollment:",
 		"webauthn-ceremony":            "auth:webauthn:ceremony:",
 		"domain":                       "domain:",
