@@ -26,16 +26,16 @@ func TestValidateChaosMailAndEventingConfig(t *testing.T) {
 		t.Fatal("expected invalid scheme error for mail.chaos.endpoint")
 	}
 
-	setHTTPTestConfig(t, "eventing.broker-url", "")
+	setHTTPTestConfig(t, "eventing.endpoint", "")
 	if err := validateEventingConfig(); err != nil {
-		t.Fatalf("empty eventing.broker-url should be optional, got %v", err)
+		t.Fatalf("empty eventing.endpoint should be optional, got %v", err)
 	}
-	setHTTPTestConfig(t, "eventing.broker-url", "https://events.heliannuuthus.com/v1/events")
+	setHTTPTestConfig(t, "eventing.endpoint", "http://event-bus.eventing.svc.cluster.local:8080/v1/events")
 	if err := validateEventingConfig(); err != nil {
-		t.Fatalf("valid broker-url rejected: %v", err)
+		t.Fatalf("valid endpoint rejected: %v", err)
 	}
-	setHTTPTestConfig(t, "eventing.broker-url", "https://user:pass@events.heliannuuthus.com/v1/events")
+	setHTTPTestConfig(t, "eventing.endpoint", "https://user:pass@events.heliannuuthus.com/v1/events")
 	if err := validateEventingConfig(); err == nil {
-		t.Fatal("expected error for broker-url with credentials")
+		t.Fatal("expected error for endpoint with credentials")
 	}
 }

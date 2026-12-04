@@ -8,17 +8,18 @@ import (
 	"time"
 
 	"github.com/heliantheon/aegis/internal/types"
+	commoneventing "github.com/heliantheon/common/eventing"
 )
 
-func TestBrokerPublisherPublishesChallengeCloudEvents(t *testing.T) {
+func TestChallengePublisherPublishesCloudEvents(t *testing.T) {
 	type captured struct {
 		contentType string
-		event       CloudEvent
+		event       commoneventing.Event
 	}
 	received := make(chan captured, 3)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var ev CloudEvent
+		var ev commoneventing.Event
 		if err := json.NewDecoder(r.Body).Decode(&ev); err != nil {
 			t.Errorf("decode cloud event: %v", err)
 			w.WriteHeader(http.StatusBadRequest)
@@ -29,14 +30,15 @@ func TestBrokerPublisherPublishesChallengeCloudEvents(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	pub, err := NewBrokerPublisher(BrokerPublisherConfig{
-		BrokerURL: srv.URL,
-		Source:    "urn:heliantheon:aegis:challenge",
-		Timeout:   2 * time.Second,
+	bus, err := commoneventing.New(commoneventing.Config{
+		Endpoint: srv.URL,
+		Source:   DefaultSource,
+		Timeout:  2 * time.Second,
 	})
 	if err != nil {
-		t.Fatalf("NewBrokerPublisher() error = %v", err)
+		t.Fatalf("commoneventing.New() error = %v", err)
 	}
+	pub := NewChallengePublisher(bus)
 
 	ch := &types.Challenge{
 		ID:          "ch-001",
@@ -52,13 +54,13 @@ func TestBrokerPublisherPublishesChallengeCloudEvents(t *testing.T) {
 	pub.PublishChallengeFailed(t.Context(), ch, "198.51.100.11", "invalid_proof")
 	pub.PublishChallengeVerified(t.Context(), ch, "198.51.100.12")
 
-	gotByType := map[string]CloudEvent{}
+	gotByType := map[string]commoneventing.Event{}
 	deadline := time.After(3 * time.Second)
 	for len(gotByType) < 3 {
 		select {
 		case cap := <-received:
-			if cap.contentType != cloudEventsContentType {
-				t.Fatalf("Content-Type = %q, want %q", cap.contentType, cloudEventsContentType)
+			if cap.contentType != commoneventing.ContentTypeCloudEvents {
+				t.Fatalf("Content-Type = %q, want %q", cap.contentType, commoneventing.ContentTypeCloudEvents)
 			}
 			gotByType[cap.event.Type] = cap.event
 		case <-deadline:
@@ -70,7 +72,7 @@ func TestBrokerPublisherPublishesChallengeCloudEvents(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing %s", EventTypeChallengeInitiated)
 	}
-	if initiated.SpecVersion != "1.0" || initiated.Source != "urn:heliantheon:aegis:challenge" || initiated.Subject != "ch-001" {
+	if initiated.SpecVersion != commoneventing.SpecVersionV1 || initiated.Source != DefaultSource || initiated.Subject != "ch-001" {
 		t.Fatalf("unexpected envelope: %#v", initiated)
 	}
 	rawData, err := json.Marshal(initiated.Data)

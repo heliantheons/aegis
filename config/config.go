@@ -9,6 +9,7 @@ import (
 	"time"
 
 	baseconfig "github.com/heliantheon/common/config"
+	commoneventing "github.com/heliantheon/common/eventing"
 )
 
 // Aegis 配置 Key 常量
@@ -692,37 +693,16 @@ func validateChaosMailConfig() error {
 
 // ==================== Eventing 配置 ====================
 
-// EventingConfig Knative CloudEvents 领域事件发布配置
-type EventingConfig struct {
-	BrokerURL string
-	Source    string
-	Timeout   time.Duration
-}
+// DefaultEventingSource Aegis Challenge 领域事件默认 Source URN
+const DefaultEventingSource = "urn:heliantheon:aegis:challenge"
 
-// GetEventingConfig 获取领域事件发布配置
-func GetEventingConfig() *EventingConfig {
-	c := Cfg()
-	source := strings.TrimSpace(c.GetString("eventing.source"))
-	if source == "" {
-		source = "urn:heliantheon:aegis:challenge"
-	}
-	timeout := c.GetDuration("eventing.timeout")
-	if timeout <= 0 {
-		timeout = 3 * time.Second
-	}
-	return &EventingConfig{
-		BrokerURL: strings.TrimSpace(c.GetString("eventing.broker-url")),
-		Source:    source,
-		Timeout:   timeout,
-	}
+// GetEventingConfig 获取领域事件发布配置（[eventing] endpoint / source / timeout）
+func GetEventingConfig() commoneventing.Config {
+	return commoneventing.LoadConfig(Cfg(), DefaultEventingSource)
 }
 
 func validateEventingConfig() error {
-	cfg := GetEventingConfig()
-	if cfg.BrokerURL == "" {
-		return nil
-	}
-	return validateHTTPURL("eventing.broker-url", cfg.BrokerURL)
+	return GetEventingConfig().Validate()
 }
 
 func validateHTTPURL(key, raw string) error {

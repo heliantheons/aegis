@@ -36,6 +36,7 @@ import (
 	"github.com/heliantheon/aegis/rpc/hermes"
 	"github.com/heliantheon/common/accessctl"
 	"github.com/heliantheon/common/async"
+	commoneventing "github.com/heliantheon/common/eventing"
 	"github.com/heliantheon/common/logger"
 	"github.com/heliantheon/common/mail"
 	"github.com/heliantheon/common/throttle"
@@ -85,7 +86,7 @@ func initializeAegis(hermesClient *hermes.Client, cacheManager *cache.Manager) (
 	authenticateSvc := authenticate.NewService(cacheManager, ac)
 	authorizeSvc := authorize.NewService(cacheManager, hermesClient, userService, tokenSvc, pool, 5*time.Minute)
 	challengeSvc := challenge.NewService(cacheManager, registry)
-	profileHandler := profile.NewHandler(hermesClient, mfaSvc)
+	profileHandler := profile.NewHandler(hermesClient, mfaSvc, tokenSvc, cacheManager, config.GetIrisAudience())
 
 	eventPublisher, err := initEventPublisher(pool)
 	if err != nil {
@@ -281,23 +282,24 @@ func initMailSender(tokenIssuer internalmail.TokenIssuer) (factor.EmailSender, e
 	return internalmail.NewSMTPAdapter(sender), nil
 }
 
-// initEventPublisher 初始化 Knative 领域事件发布器（未配置 broker-url 时使用空实现）
+// initEventPublisher 初始化领域事件发布器（未配置 eventing.endpoint 时使用空实现）
 func initEventPublisher(pool *async.Pool) (events.Publisher, error) {
 	cfg := config.GetEventingConfig()
-	if cfg.BrokerURL == "" {
-		return events.NewNoopPublisher(), nil
-	}
-	pub, err := events.NewBrokerPublisher(events.BrokerPublisherConfig{
-		BrokerURL: cfg.BrokerURL,
-		Source:    cfg.Source,
-		Timeout:   cfg.Timeout,
-		Pool:      pool,
-	})
+	bus, err := commoneventing.NewFromConfig(
+		config.Cfg(),
+		events.DefaultSource,
+		commoneventing.WithPool(pool),
+		commoneventing.WithErrorHandler(func(ev commoneventing.Event, pubErr error) {
+			logger.Warnf("[Events] 发布领域事件失败: type=%s subject=%s err=%v", ev.Type, ev.Subject, pubErr)
+		}),
+	)
 	if err != nil {
 		return nil, fmt.Errorf("创建领域事件发布器失败: %w", err)
 	}
-	logger.Infof("[Auth] 领域事件发布器初始化完成: %s (source=%s)", cfg.BrokerURL, cfg.Source)
-	return pub, nil
+	if cfg.Enabled() {
+		logger.Infof("[Auth] 领域事件发布器初始化完成: %s (source=%s)", cfg.Endpoint, cfg.Source)
+	}
+	return events.NewChallengePublisher(bus), nil
 }
 
 func verifyOptionalDependency(ctx context.Context, name string, verify func(context.Context) error) bool {

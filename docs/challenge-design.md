@@ -628,13 +628,13 @@ type + channel_type + channel 统一了请求结构。不需要为每种验证�
 - 当配置了 `[mail.chaos] endpoint`（环境变量 `AEGIS_MAIL_CHAOS_ENDPOINT`）时，`EmailOTPProvider` 使用 `internal/mail.ChaosSender`：
   - 使用 Aegis 自身 `token.Service` 签发短时 `ServiceAccessToken`（`scope: mail:send`，`audience: chaos`）；
   - 携带 `Idempotency-Key: <challenge_id>` 调用 `POST <endpoint>/api/mail`，传入 `to`、`template_id`（`otp_login` 等场景名）、`variables.code` 及 `expires_at`；
-  - Chaos 校验模板并投递内部投递事件至 Knative Broker 后立即返回 `202 Accepted`，后续由 Chaos 异步消费完成 SMTP 发送与重试。
+  - Chaos 校验模板并投递内部投递事件至事件总线后立即返回 `202 Accepted`，后续由 Chaos 异步消费完成 SMTP 发送与重试。
 - 验证码明文 `code` 只经过 Aegis → Chaos 的私密投递通道，不进入公共领域事件总线。
 - 未配置 `[mail.chaos] endpoint` 时保持兼容，回退至直接 SMTP（`internal/mail.SMTPAdapter`）。
 
-### 16.2 Challenge 领域事件（CloudEvents v1.0 → Knative Broker）
+### 16.2 Challenge 领域事件（CloudEvents v1.0 → `common/eventing`）
 
-当配置了 `[eventing] broker-url`（环境变量 `AEGIS_EVENTING_BROKER_URL`）时，Aegis 通过 `internal/events.BrokerPublisher` 异步向 Knative Broker 发布标准 CloudEvents v1.0（`Content-Type: application/cloudevents+json`），失败仅记日志不阻塞认证主链路：
+当配置了 `[eventing] endpoint`（环境变量 `AEGIS_EVENTING_ENDPOINT`）时，Aegis 通过 `github.com/heliantheon/common/eventing` + `internal/events.ChallengePublisher` 异步向事件总线发布标准 CloudEvents v1.0（`Content-Type: application/cloudevents+json`），失败仅记日志不阻塞认证主链路：
 
 | 事件类型 (`type`) | 触发时机 |
 | --- | --- |
