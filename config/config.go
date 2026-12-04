@@ -687,10 +687,7 @@ func validateChaosMailConfig() error {
 	if cfg.Endpoint == "" {
 		return nil
 	}
-	if err := validateHTTPURL("mail.chaos.endpoint", cfg.Endpoint); err != nil {
-		return err
-	}
-	return nil
+	return validateHTTPURL("mail.chaos.endpoint", cfg.Endpoint)
 }
 
 // ==================== Eventing 配置 ====================
