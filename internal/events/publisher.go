@@ -7,6 +7,7 @@ import (
 
 	"github.com/heliantheon/aegis/internal/types"
 	commoneventing "github.com/heliantheon/common/eventing"
+	"github.com/heliantheon/common/logger"
 )
 
 const (
@@ -91,7 +92,7 @@ func (p *ChallengePublisher) publish(ctx context.Context, eventType string, ch *
 		resolvedIP = strings.TrimSpace(ch.IP)
 	}
 	now := time.Now().UTC()
-	ev := commoneventing.NewEvent(eventType, ch.ID, ChallengeEventData{
+	ev, err := commoneventing.NewEvent(eventType, ch.ID, ChallengeEventData{
 		ChallengeID: ch.ID,
 		ClientID:    ch.ClientID,
 		Audience:    ch.Audience,
@@ -102,5 +103,9 @@ func (p *ChallengePublisher) publish(ctx context.Context, eventType string, ch *
 		Reason:      strings.TrimSpace(reason),
 		OccurredAt:  now,
 	})
+	if err != nil {
+		logger.Warnf("[Events] 构造领域事件失败: type=%s subject=%s err=%v", eventType, ch.ID, err)
+		return
+	}
 	p.bus.PublishAsync(ctx, ev)
 }

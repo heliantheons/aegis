@@ -4,6 +4,7 @@ go 1.26
 
 require (
 	aidanwoods.dev/go-paseto v1.6.0
+	github.com/cloudevents/sdk-go/v2 v2.16.2
 	github.com/dgraph-io/ristretto/v2 v2.4.0
 	github.com/gin-gonic/gin v1.12.0
 	github.com/go-json-experiment/json v0.0.0-20260214004413-d219187c3433
@@ -13,7 +14,7 @@ require (
 	github.com/heliantheon/aegis-go/guard v0.0.2
 	github.com/heliantheon/aegis-go/service v0.0.2
 	github.com/heliantheon/aegis-go/utilities v0.0.2
-	github.com/heliantheon/common v0.0.2
+	github.com/heliantheon/common v0.0.3
 	github.com/pquerna/otp v1.5.0
 	github.com/swaggo/files v1.0.1
 	github.com/swaggo/gin-swagger v1.6.0

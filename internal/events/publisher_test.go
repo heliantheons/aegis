@@ -1,11 +1,12 @@
 package events
 
 import (
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	cloudevents "github.com/cloudevents/sdk-go/v2"
 
 	"github.com/heliantheon/aegis/internal/types"
 	commoneventing "github.com/heliantheon/common/eventing"
@@ -19,13 +20,13 @@ func TestChallengePublisherPublishesCloudEvents(t *testing.T) {
 	received := make(chan captured, 3)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var ev commoneventing.Event
-		if err := json.NewDecoder(r.Body).Decode(&ev); err != nil {
+		ev, err := cloudevents.NewEventFromHTTPRequest(r)
+		if err != nil {
 			t.Errorf("decode cloud event: %v", err)
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		received <- captured{contentType: r.Header.Get("Content-Type"), event: ev}
+		received <- captured{contentType: r.Header.Get("Content-Type"), event: *ev}
 		w.WriteHeader(http.StatusAccepted)
 	}))
 	defer srv.Close()
@@ -62,7 +63,7 @@ func TestChallengePublisherPublishesCloudEvents(t *testing.T) {
 			if cap.contentType != commoneventing.ContentTypeCloudEvents {
 				t.Fatalf("Content-Type = %q, want %q", cap.contentType, commoneventing.ContentTypeCloudEvents)
 			}
-			gotByType[cap.event.Type] = cap.event
+			gotByType[cap.event.Type()] = cap.event
 		case <-deadline:
 			t.Fatalf("timed out waiting for 3 events, got %d", len(gotByType))
 		}
@@ -72,29 +73,21 @@ func TestChallengePublisherPublishesCloudEvents(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing %s", EventTypeChallengeInitiated)
 	}
-	if initiated.SpecVersion != commoneventing.SpecVersionV1 || initiated.Source != DefaultSource || initiated.Subject != "ch-001" {
-		t.Fatalf("unexpected envelope: %#v", initiated)
-	}
-	rawData, err := json.Marshal(initiated.Data)
-	if err != nil {
-		t.Fatalf("marshal initiated data: %v", err)
+	if initiated.SpecVersion() != commoneventing.SpecVersionV1 || initiated.Source() != DefaultSource || initiated.Subject() != "ch-001" {
+		t.Fatalf("unexpected envelope: %s", initiated.String())
 	}
 	var data ChallengeEventData
-	if err := json.Unmarshal(rawData, &data); err != nil {
-		t.Fatalf("unmarshal event data: %v", err)
+	if err := initiated.DataAs(&data); err != nil {
+		t.Fatalf("DataAs(initiated) error = %v", err)
 	}
 	if data.ClientID != "atlas" || data.Audience != "iris" || data.ChannelType != "email-code" || data.Channel != "heliannuuthus@gmail.com" || data.IP != "198.51.100.10" {
 		t.Fatalf("unexpected initiated data: %#v", data)
 	}
 
 	failed := gotByType[EventTypeChallengeFailed]
-	rawFailed, err := json.Marshal(failed.Data)
-	if err != nil {
-		t.Fatalf("marshal failed data: %v", err)
-	}
 	var failedData ChallengeEventData
-	if err := json.Unmarshal(rawFailed, &failedData); err != nil {
-		t.Fatalf("unmarshal failed data: %v", err)
+	if err := failed.DataAs(&failedData); err != nil {
+		t.Fatalf("DataAs(failed) error = %v", err)
 	}
 	if failedData.Reason != "invalid_proof" || failedData.IP != "198.51.100.11" {
 		t.Fatalf("unexpected failed data: %#v", failedData)

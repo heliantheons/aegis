@@ -290,7 +290,7 @@ func initEventPublisher(pool *async.Pool) (events.Publisher, error) {
 		events.DefaultSource,
 		commoneventing.WithPool(pool),
 		commoneventing.WithErrorHandler(func(ev commoneventing.Event, pubErr error) {
-			logger.Warnf("[Events] 发布领域事件失败: type=%s subject=%s err=%v", ev.Type, ev.Subject, pubErr)
+			logger.Warnf("[Events] 发布领域事件失败: type=%s subject=%s err=%v", ev.Type(), ev.Subject(), pubErr)
 		}),
 	)
 	if err != nil {
