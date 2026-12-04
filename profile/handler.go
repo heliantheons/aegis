@@ -7,12 +7,16 @@ import (
 	stderrors "errors"
 	"io"
 	"net/http"
+	"net/mail"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 	"github.com/go-json-experiment/json/jsontext"
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/heliantheon/aegis-go/guard"
+	tokendef "github.com/heliantheon/aegis-go/utilities/token"
 	"github.com/heliantheon/aegis/errors"
 	"github.com/heliantheon/aegis/internal/mfa"
 	"github.com/heliantheon/aegis/models"
@@ -20,15 +24,46 @@ import (
 	"github.com/heliantheon/common/patch"
 )
 
-type Handler struct {
-	hermes *hermes.Client
-	mfaSvc *mfa.Service
+const (
+	ChallengeTypeResetPassword = "reset_password"
+	minPasswordRunes           = 8
+	maxPasswordBytes           = 72
+)
+
+// TokenVerifier 验证 challenge_token 签名、有效期与 Redis 一次性 jti 消费。
+type TokenVerifier interface {
+	Verify(ctx context.Context, tokenString string) (tokendef.Token, error)
 }
 
-func NewHandler(hermesClient *hermes.Client, mfaSvc *mfa.Service) *Handler {
+// UserCacheInvalidator 重置/修改密码后清除本地用户缓存。
+type UserCacheInvalidator interface {
+	InvalidateUser(ctx context.Context, openid string)
+}
+
+type Handler struct {
+	hermes        *hermes.Client
+	mfaSvc        *mfa.Service
+	tokenVerifier TokenVerifier
+	userCache     UserCacheInvalidator
+	audience      string
+}
+
+func NewHandler(
+	hermesClient *hermes.Client,
+	mfaSvc *mfa.Service,
+	tokenVerifier TokenVerifier,
+	userCache UserCacheInvalidator,
+	audience string,
+) *Handler {
+	if audience == "" {
+		audience = "iris"
+	}
 	return &Handler{
-		hermes: hermesClient,
-		mfaSvc: mfaSvc,
+		hermes:        hermesClient,
+		mfaSvc:        mfaSvc,
+		tokenVerifier: tokenVerifier,
+		userCache:     userCache,
+		audience:      audience,
 	}
 }
 
@@ -39,6 +74,7 @@ type ProfileResponse struct {
 	Email         *string `json:"email,omitempty"`
 	EmailVerified bool    `json:"email_verified"`
 	Phone         string  `json:"phone,omitempty"`
+	HasPassword   bool    `json:"has_password"`
 }
 
 func (h *Handler) GetProfile(c *gin.Context) {
@@ -61,6 +97,7 @@ func (h *Handler) GetProfile(c *gin.Context) {
 		Email:         user.Email,
 		EmailVerified: user.EmailVerified,
 		Phone:         user.Phone,
+		HasPassword:   user.PasswordHash != nil && *user.PasswordHash != "",
 	})
 }
 
@@ -395,7 +432,141 @@ func (h *Handler) writeError(c *gin.Context, err error) {
 	c.JSON(authErr.HTTPStatus, authErr)
 }
 
+type ResetPasswordRequest struct {
+	ChallengeToken string `json:"challenge_token" binding:"required"`
+	Password       string `json:"password" binding:"required"`
+}
+
+// ResetPassword POST /api/password/reset
+// 未登录场景下通过 ChallengeToken 重置密码。
+func (h *Handler) ResetPassword(c *gin.Context) {
+	var req ResetPasswordRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		h.writeError(c, errors.NewInvalidRequest(err.Error()))
+		return
+	}
+	if err := h.resetPasswordWithChallengeToken(c.Request.Context(), "", req.ChallengeToken, req.Password); err != nil {
+		h.writeError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true})
+}
+
+// ResetOwnPassword POST /api/profile/password/reset
+// Iris 个人中心已登录场景下通过 ChallengeToken 设置或重置当前账户密码。
+func (h *Handler) ResetOwnPassword(c *gin.Context) {
+	openid := guard.OpenID(c.Request.Context())
+	if openid == "" {
+		h.writeError(c, errors.NewInvalidToken("not authenticated"))
+		return
+	}
+	var req ResetPasswordRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		h.writeError(c, errors.NewInvalidRequest(err.Error()))
+		return
+	}
+	if err := h.resetPasswordWithChallengeToken(c.Request.Context(), openid, req.ChallengeToken, req.Password); err != nil {
+		h.writeError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true})
+}
+
+func (h *Handler) resetPasswordWithChallengeToken(ctx context.Context, expectedOpenID, challengeToken, newPassword string) error {
+	if err := validatePassword(newPassword); err != nil {
+		return errors.NewInvalidRequest(err.Error())
+	}
+	if h.tokenVerifier == nil || h.hermes == nil {
+		return errors.NewServerError("password reset service is not configured")
+	}
+
+	verifiedToken, err := h.tokenVerifier.Verify(ctx, challengeToken)
+	if err != nil {
+		return errors.NewChallengeExpired("invalid or expired challenge token")
+	}
+	ct, ok := verifiedToken.(*tokendef.ChallengeToken)
+	if !ok {
+		return errors.NewChallengeExpired("invalid challenge token type")
+	}
+	if ct.Audience() != h.audience || ct.GetType() != ChallengeTypeResetPassword || ct.Subject() == "" {
+		return errors.NewChallengeExpired("challenge token is not valid for password reset")
+	}
+
+	user, err := h.resolvePasswordResetUser(ctx, expectedOpenID, ct.Subject())
+	if err != nil {
+		return err
+	}
+	if !user.IsActive() {
+		return errors.NewAccessDenied("user account is disabled")
+	}
+
+	hash, err := bcrypt.GenerateFromPassword([]byte(newPassword), bcrypt.DefaultCost)
+	if err != nil {
+		return errors.NewServerError(err.Error())
+	}
+	if err := h.hermes.PatchUser(ctx, user.OpenID, map[string]any{"password_hash": string(hash)}); err != nil {
+		return errors.NewServerError(err.Error())
+	}
+	if h.userCache != nil {
+		h.userCache.InvalidateUser(ctx, user.OpenID)
+	}
+	return nil
+}
+
+func (h *Handler) resolvePasswordResetUser(ctx context.Context, expectedOpenID, subject string) (*models.UserWithDecrypted, error) {
+	if expectedOpenID != "" {
+		user, err := h.hermes.GetUserByOpenID(ctx, expectedOpenID)
+		if err != nil {
+			return nil, errors.NewNotFound("user not found")
+		}
+		if !matchesChallengeSubject(user, subject) {
+			return nil, errors.NewAccessDenied("challenge token does not match current user")
+		}
+		return user, nil
+	}
+
+	if _, err := mail.ParseAddress(subject); err == nil {
+		user, err := h.hermes.GetUserByEmail(ctx, subject)
+		if err != nil {
+			return nil, errors.NewUserNotFound("user not found")
+		}
+		return user, nil
+	}
+
+	user, err := h.hermes.GetUserByOpenID(ctx, subject)
+	if err != nil {
+		return nil, errors.NewUserNotFound("user not found")
+	}
+	return user, nil
+}
+
+func matchesChallengeSubject(user *models.UserWithDecrypted, subject string) bool {
+	if user == nil || subject == "" {
+		return false
+	}
+	if subject == user.OpenID {
+		return true
+	}
+	if user.Email != nil && strings.EqualFold(*user.Email, subject) {
+		return true
+	}
+	return user.Phone != "" && user.Phone == subject
+}
+
+func validatePassword(password string) error {
+	if utf8.RuneCountInString(password) < minPasswordRunes {
+		return stderrors.New("password must be at least 8 characters")
+	}
+	if len(password) > maxPasswordBytes {
+		return stderrors.New("password must not exceed 72 bytes")
+	}
+	return nil
+}
+
 func (h *Handler) changePassword(ctx context.Context, openid, oldPassword, newPassword string) error {
+	if err := validatePassword(newPassword); err != nil {
+		return err
+	}
 	user, err := h.hermes.GetUserByOpenID(ctx, openid)
 	if err != nil {
 		return stderrors.New("user not found")
@@ -413,7 +584,13 @@ func (h *Handler) changePassword(ctx context.Context, openid, oldPassword, newPa
 	if err != nil {
 		return err
 	}
-	return h.hermes.PatchUser(ctx, openid, map[string]any{"password_hash": string(hash)})
+	if err := h.hermes.PatchUser(ctx, openid, map[string]any{"password_hash": string(hash)}); err != nil {
+		return err
+	}
+	if h.userCache != nil {
+		h.userCache.InvalidateUser(ctx, openid)
+	}
+	return nil
 }
 
 func (h *Handler) beginWebAuthnRegistration(c *gin.Context, openID, credType string) {

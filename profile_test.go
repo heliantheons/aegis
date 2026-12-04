@@ -73,7 +73,7 @@ func TestProfileUsesIrisTokenAndCurrentUser(t *testing.T) {
 		t.Fatal(err)
 	}
 	registry := &profileUserRegistry{}
-	profileHandler := profile.NewHandler(hermes.New(registry), nil)
+	profileHandler := profile.NewHandler(hermes.New(registry), nil, nil, nil, "iris")
 	handler := auth.NewHandler(nil, nil, nil, nil, nil, nil, profileHandler, nil)
 	router := gin.New()
 	if err := registerAccountRoutes(router.Group("/api"), handler, "iris"); err != nil {

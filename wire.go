@@ -83,7 +83,7 @@ func initializeAegis(hermesClient *hermes.Client, cacheManager *cache.Manager) (
 	authenticateSvc := authenticate.NewService(cacheManager, ac)
 	authorizeSvc := authorize.NewService(cacheManager, hermesClient, userService, tokenSvc, pool, 5*time.Minute)
 	challengeSvc := challenge.NewService(cacheManager, registry)
-	profileHandler := profile.NewHandler(hermesClient, mfaSvc)
+	profileHandler := profile.NewHandler(hermesClient, mfaSvc, tokenSvc, cacheManager, config.GetIrisAudience())
 
 	handler := auth.NewHandler(authenticateSvc, authorizeSvc, challengeSvc, userService, provisionSvc, tokenSvc, profileHandler, pool)
 	logger.Info("[Auth] 模块初始化完成")

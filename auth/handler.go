@@ -76,6 +76,16 @@ func (h *Handler) Profile() *profile.Handler {
 	return h.profileHandler
 }
 
+// ResetPassword POST /api/password/reset
+// 未登录场景下通过 ChallengeToken 重置密码，转发至 Profile Handler。
+func (h *Handler) ResetPassword(c *gin.Context) {
+	if h.profileHandler == nil {
+		h.errorResponse(c, autherrors.NewServerError("profile handler is not configured"))
+		return
+	}
+	h.profileHandler.ResetPassword(c)
+}
+
 // RequireClientAuth 要求客户端认证（验证 CT）。
 func (h *Handler) RequireClientAuth() gin.HandlerFunc {
 	return func(c *gin.Context) {

@@ -165,6 +165,7 @@ func registerAuthRoutes(api *gin.RouterGroup, aegisHandler *auth.Handler, corsOp
 		{"POST", "/binding", aegisHandler.ConfirmIdentify},
 		{"POST", "/challenge", aegisHandler.InitiateChallenge},
 		{"POST", "/challenge/:cid", aegisHandler.ContinueChallenge},
+		{"POST", "/password/reset", aegisHandler.ResetPassword},
 		{"POST", "/logout", aegisHandler.Logout},
 		{"GET", "/logout", aegisHandler.LogoutGET},
 	}
@@ -193,6 +194,7 @@ func registerAccountRoutes(api *gin.RouterGroup, aegisHandler *auth.Handler, aud
 	}{
 		{"GET", "/profile", profile.GetProfile},
 		{"PATCH", "/profile", profile.UpdateProfile},
+		{"POST", "/profile/password/reset", profile.ResetOwnPassword},
 		{"GET", "/identities", profile.ListIdentities},
 		{"POST", "/identities/:idp", profile.BindIdentity},
 		{"DELETE", "/identities/:idp", profile.UnbindIdentity},
