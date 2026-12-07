@@ -698,7 +698,6 @@ const (
 	DefaultEventingSource   = "urn:heliantheon:aegis:challenge"
 	DefaultEventingAudience = "keryx"
 	DefaultEventingClientID = "aegis"
-	DefaultEventingScope    = "events:publish"
 )
 
 // GetEventingConfig 获取领域事件发布配置（[eventing] endpoint / source / timeout）
@@ -720,14 +719,6 @@ func GetEventingClientID() string {
 		return id
 	}
 	return DefaultEventingClientID
-}
-
-// GetEventingScope 获取事件网关 SAT scope（默认 events:publish）
-func GetEventingScope() string {
-	if scope := strings.TrimSpace(Cfg().GetString("eventing.scope")); scope != "" {
-		return scope
-	}
-	return DefaultEventingScope
 }
 
 func validateEventingConfig() error {
