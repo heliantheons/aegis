@@ -310,10 +310,112 @@ func (s *Service) ExchangeAuthCodeForm(ctx context.Context, req *TokenRequest) (
 func (s *Service) ExchangeMultiAudienceToken(ctx context.Context, req *MultiAudienceTokenRequest) (MultiAudienceTokenResponse, error) {
 	switch req.GrantType {
 	case GrantTypeAuthorizationCode:
+		if strings.TrimSpace(req.Code) == "" {
+			return nil, autherrors.NewInvalidRequest("code is required")
+		}
 		return s.exchangeMultiAudienceAuthorizationCode(ctx, req)
 	default:
 		return nil, autherrors.NewInvalidRequestf("unsupported grant type for multi-audience: %s (use single-audience refresh_token instead)", req.GrantType)
 	}
+}
+
+// ==================== Client Credentials (SAT) ====================
+
+// ExchangeClientCredentials 为已认证的机密应用签发单 audience 服务访问令牌（SAT）。
+func (s *Service) ExchangeClientCredentials(
+	ctx context.Context,
+	app *models.Application,
+	audience, scope string,
+) (*TokenResponse, error) {
+	aud := strings.TrimSpace(audience)
+	if app == nil || aud == "" {
+		return nil, autherrors.NewInvalidRequest("audience is required")
+	}
+	allowedSet, err := s.allowedServiceSet(ctx, app.AppID)
+	if err != nil {
+		return nil, err
+	}
+	if !allowedSet[aud] {
+		return nil, autherrors.NewAccessDeniedf("application %s has no access to service %s", app.AppID, aud)
+	}
+	return s.issueServiceAccessToken(ctx, app, aud, scope)
+}
+
+// ExchangeMultiAudienceClientCredentials 为已认证的机密应用批量签发多个 audience 的 SAT。
+func (s *Service) ExchangeMultiAudienceClientCredentials(
+	ctx context.Context,
+	app *models.Application,
+	audiences map[string]*AudienceScope,
+) (MultiAudienceTokenResponse, error) {
+	if app == nil || len(audiences) == 0 {
+		return nil, autherrors.NewInvalidRequest("audiences is required")
+	}
+	allowedSet, err := s.allowedServiceSet(ctx, app.AppID)
+	if err != nil {
+		return nil, err
+	}
+	resp := make(MultiAudienceTokenResponse, len(audiences))
+	for rawAud, audScope := range audiences {
+		aud := strings.TrimSpace(rawAud)
+		if aud == "" {
+			return nil, autherrors.NewInvalidRequest("audience must not be empty")
+		}
+		if !allowedSet[aud] {
+			return nil, autherrors.NewAccessDeniedf("application %s has no access to service %s", app.AppID, aud)
+		}
+		tokenResp, err := s.issueServiceAccessToken(ctx, app, aud, audScope.GetScope())
+		if err != nil {
+			return nil, err
+		}
+		resp[aud] = tokenResp
+	}
+	return resp, nil
+}
+
+func (s *Service) allowedServiceSet(ctx context.Context, appID string) (map[string]bool, error) {
+	relations, err := s.cache.GetAppServiceRelations(ctx, appID)
+	if err != nil {
+		return nil, autherrors.NewServerError("check relation failed")
+	}
+	allowedSet := make(map[string]bool, len(relations))
+	for _, rel := range relations {
+		allowedSet[rel.ServiceID] = true
+	}
+	return allowedSet, nil
+}
+
+func (s *Service) issueServiceAccessToken(
+	ctx context.Context,
+	app *models.Application,
+	audience, rawScope string,
+) (*TokenResponse, error) {
+	svc, err := s.cache.GetService(ctx, audience)
+	if err != nil {
+		return nil, autherrors.NewInvalidRequestf("service %s not found", audience)
+	}
+	if svc.AccessTokenExpiresIn == 0 {
+		return nil, autherrors.NewInvalidRequestf("access_token_expires_in not configured for service %s", svc.ServiceID)
+	}
+	accessExpiresIn := uintSecToDuration(svc.AccessTokenExpiresIn)
+	normalizedScope := strings.Join(helpers.ParseScopes(rawScope), " ")
+
+	sat := token.NewClaimsBuilder().
+		Issuer(s.tokenSvc.GetIssuer()).
+		ClientID(app.AppID).
+		Audience(svc.ServiceID).
+		ExpiresIn(accessExpiresIn).
+		Build(token.NewServiceAccessTokenBuilder().Scope(normalizedScope))
+
+	accessToken, err := s.tokenSvc.Issue(ctx, sat)
+	if err != nil {
+		return nil, fmt.Errorf("issue service access token failed: %w", err)
+	}
+	return &TokenResponse{
+		AccessToken: accessToken,
+		TokenType:   tokendef.TokenTypeBearer,
+		ExpiresIn:   int(accessExpiresIn.Seconds()),
+		Scope:       normalizedScope,
+	}, nil
 }
 
 // ==================== 关系检查 ====================
