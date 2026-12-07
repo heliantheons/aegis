@@ -17,11 +17,11 @@ import (
 	"github.com/go-json-experiment/json"
 	"github.com/tidwall/gjson"
 
-	"github.com/heliantheon/aegis/internal/authenticator/idp"
-	"github.com/heliantheon/aegis/internal/cache"
-	"github.com/heliantheon/aegis/internal/types"
-	"github.com/heliantheon/aegis/models"
-	"github.com/heliantheon/common/logger"
+	"github.com/heliantheons/aegis/internal/authenticator/idp"
+	"github.com/heliantheons/aegis/internal/cache"
+	"github.com/heliantheons/aegis/internal/types"
+	"github.com/heliantheons/aegis/models"
+	"github.com/heliantheons/common/logger"
 )
 
 // MPProvider 抖音小程序 Provider

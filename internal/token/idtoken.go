@@ -11,7 +11,7 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 
-	"github.com/heliantheon/aegis/config"
+	"github.com/heliantheons/aegis/config"
 )
 
 // IDTokenClaims 是面向登录客户端的 OIDC 身份声明，与 PASETO 访问令牌分离。

@@ -12,12 +12,12 @@ import (
 	"github.com/go-json-experiment/json/jsontext"
 	"golang.org/x/crypto/bcrypt"
 
-	"github.com/heliantheon/aegis-go/guard"
-	"github.com/heliantheon/aegis/errors"
-	"github.com/heliantheon/aegis/internal/mfa"
-	"github.com/heliantheon/aegis/models"
-	"github.com/heliantheon/aegis/rpc/hermes"
-	"github.com/heliantheon/common/patch"
+	"github.com/heliantheons/aegis-go/guard"
+	"github.com/heliantheons/aegis/errors"
+	"github.com/heliantheons/aegis/internal/mfa"
+	"github.com/heliantheons/aegis/models"
+	"github.com/heliantheons/aegis/rpc/hermes"
+	"github.com/heliantheons/common/patch"
 )
 
 type Handler struct {

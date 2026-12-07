@@ -3,8 +3,8 @@ package idp
 import (
 	"context"
 
-	"github.com/heliantheon/aegis/internal/types"
-	"github.com/heliantheon/aegis/models"
+	"github.com/heliantheons/aegis/internal/types"
+	"github.com/heliantheons/aegis/models"
 )
 
 // Provider IDP 提供者接口

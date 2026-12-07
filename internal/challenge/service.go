@@ -4,12 +4,12 @@ import (
 	"context"
 	"slices"
 
-	autherrors "github.com/heliantheon/aegis/errors"
-	"github.com/heliantheon/aegis/internal/authenticator"
-	"github.com/heliantheon/aegis/internal/cache"
-	"github.com/heliantheon/aegis/internal/types"
-	"github.com/heliantheon/aegis/models"
-	"github.com/heliantheon/common/logger"
+	autherrors "github.com/heliantheons/aegis/errors"
+	"github.com/heliantheons/aegis/internal/authenticator"
+	"github.com/heliantheons/aegis/internal/cache"
+	"github.com/heliantheons/aegis/internal/types"
+	"github.com/heliantheons/aegis/models"
+	"github.com/heliantheons/common/logger"
 )
 
 // Service provides atomic challenge operations.

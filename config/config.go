@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	baseconfig "github.com/heliantheon/common/config"
-	commoneventing "github.com/heliantheon/common/eventing"
+	baseconfig "github.com/heliantheons/common/config"
+	commoneventing "github.com/heliantheons/common/eventing"
 )
 
 // Aegis 配置 Key 常量

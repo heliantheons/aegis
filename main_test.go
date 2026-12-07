@@ -10,10 +10,10 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/heliantheon/aegis-go/guard"
-	"github.com/heliantheon/aegis/auth"
-	"github.com/heliantheon/aegis/middleware"
-	"github.com/heliantheon/aegis/profile"
+	"github.com/heliantheons/aegis-go/guard"
+	"github.com/heliantheons/aegis/auth"
+	"github.com/heliantheons/aegis/middleware"
+	"github.com/heliantheons/aegis/profile"
 )
 
 func TestConfigureProfileTokenManagerUsesIrisServiceSeed(t *testing.T) {

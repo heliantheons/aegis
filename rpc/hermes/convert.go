@@ -3,8 +3,8 @@ package hermes
 import (
 	"encoding/json"
 
-	hermesv1 "github.com/heliantheon/aegis/internal/rpc/hermes/v1"
-	"github.com/heliantheon/aegis/models"
+	hermesv1 "github.com/heliantheons/aegis/internal/rpc/hermes/v1"
+	"github.com/heliantheons/aegis/models"
 )
 
 func domainFromProto(pb *hermesv1.Domain) *models.Domain {

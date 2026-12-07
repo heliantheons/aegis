@@ -6,10 +6,10 @@ import (
 	"net/mail"
 	"time"
 
-	"github.com/heliantheon/aegis/internal/cache"
-	"github.com/heliantheon/aegis/internal/types"
-	"github.com/heliantheon/common/helpers"
-	"github.com/heliantheon/common/logger"
+	"github.com/heliantheons/aegis/internal/cache"
+	"github.com/heliantheons/aegis/internal/types"
+	"github.com/heliantheons/common/helpers"
+	"github.com/heliantheons/common/logger"
 )
 
 var _ Provider = (*EmailOTPProvider)(nil)

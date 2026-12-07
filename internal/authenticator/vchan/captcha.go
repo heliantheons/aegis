@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/heliantheon/aegis/internal/authenticator/captcha"
-	"github.com/heliantheon/aegis/internal/types"
+	"github.com/heliantheons/aegis/internal/authenticator/captcha"
+	"github.com/heliantheons/aegis/internal/types"
 )
 
 // TypeCaptcha captcha 渠道类型标识

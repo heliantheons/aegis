@@ -1,4 +1,4 @@
-module github.com/heliantheon/aegis
+module github.com/heliantheons/aegis
 
 go 1.26
 
@@ -11,10 +11,10 @@ require (
 	github.com/go-webauthn/webauthn v0.15.0
 	github.com/golang-jwt/jwt/v5 v5.3.0
 	github.com/google/uuid v1.6.0
-	github.com/heliantheon/aegis-go/guard v0.0.2
-	github.com/heliantheon/aegis-go/service v0.0.2
-	github.com/heliantheon/aegis-go/utilities v0.0.2
-	github.com/heliantheon/common v0.0.3
+	github.com/heliantheons/aegis-go/guard v0.0.3
+	github.com/heliantheons/aegis-go/service v0.0.3
+	github.com/heliantheons/aegis-go/utilities v0.0.3
+	github.com/heliantheons/common v0.0.4
 	github.com/pquerna/otp v1.5.0
 	github.com/swaggo/files v1.0.1
 	github.com/swaggo/gin-swagger v1.6.0

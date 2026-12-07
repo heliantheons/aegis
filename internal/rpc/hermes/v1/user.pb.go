@@ -2168,8 +2168,8 @@ const file_v1_user_proto_rawDesc = "" +
 	"\vUpdateGroup\x12\x1d.hermes.v1.UpdateGroupRequest\x1a\x10.hermes.v1.Group\x12A\n" +
 	"\vDeleteGroup\x12\x1a.hermes.v1.GetGroupRequest\x1a\x16.google.protobuf.Empty\x12L\n" +
 	"\x0fSetGroupMembers\x12!.hermes.v1.SetGroupMembersRequest\x1a\x16.google.protobuf.Empty\x12D\n" +
-	"\x0fGetGroupMembers\x12\x1a.hermes.v1.GetGroupRequest\x1a\x15.hermes.v1.StringListB\x9d\x01\n" +
-	"\rcom.hermes.v1B\tUserProtoP\x01Z<github.com/heliantheon/aegis/internal/rpc/hermes/v1;hermesv1\xa2\x02\x03HXX\xaa\x02\tHermes.V1\xca\x02\tHermes\\V1\xe2\x02\x15Hermes\\V1\\GPBMetadata\xea\x02\n" +
+	"\x0fGetGroupMembers\x12\x1a.hermes.v1.GetGroupRequest\x1a\x15.hermes.v1.StringListB\x9e\x01\n" +
+	"\rcom.hermes.v1B\tUserProtoP\x01Z=github.com/heliantheons/aegis/internal/rpc/hermes/v1;hermesv1\xa2\x02\x03HXX\xaa\x02\tHermes.V1\xca\x02\tHermes\\V1\xe2\x02\x15Hermes\\V1\\GPBMetadata\xea\x02\n" +
 	"Hermes::V1b\x06proto3"
 
 var (

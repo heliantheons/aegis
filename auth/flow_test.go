@@ -9,10 +9,10 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/heliantheon/aegis/config"
-	autherrors "github.com/heliantheon/aegis/errors"
-	"github.com/heliantheon/aegis/internal/types"
-	"github.com/heliantheon/aegis/models"
+	"github.com/heliantheons/aegis/config"
+	autherrors "github.com/heliantheons/aegis/errors"
+	"github.com/heliantheons/aegis/internal/types"
+	"github.com/heliantheons/aegis/models"
 )
 
 func TestRespondAuthFlowHandlesPendingAndErrorOutcomes(t *testing.T) {

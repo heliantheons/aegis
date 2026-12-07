@@ -8,11 +8,11 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
-	"github.com/heliantheon/aegis/internal/authenticator/idp"
-	"github.com/heliantheon/aegis/internal/types"
-	"github.com/heliantheon/aegis/models"
-	"github.com/heliantheon/aegis/rpc/hermes"
-	"github.com/heliantheon/common/logger"
+	"github.com/heliantheons/aegis/internal/authenticator/idp"
+	"github.com/heliantheons/aegis/internal/types"
+	"github.com/heliantheons/aegis/models"
+	"github.com/heliantheons/aegis/rpc/hermes"
+	"github.com/heliantheons/common/logger"
 )
 
 // credential 凭证信息

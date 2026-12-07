@@ -5,11 +5,11 @@ import (
 
 	"github.com/dgraph-io/ristretto/v2"
 
-	"github.com/heliantheon/aegis/config"
-	"github.com/heliantheon/aegis/models"
-	"github.com/heliantheon/aegis/rpc/hermes"
-	"github.com/heliantheon/common/logger"
-	pkgredis "github.com/heliantheon/common/redis"
+	"github.com/heliantheons/aegis/config"
+	"github.com/heliantheons/aegis/models"
+	"github.com/heliantheons/aegis/rpc/hermes"
+	"github.com/heliantheons/common/logger"
+	pkgredis "github.com/heliantheons/common/redis"
 )
 
 // 错误定义

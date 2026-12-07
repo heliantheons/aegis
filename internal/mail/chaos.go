@@ -13,9 +13,9 @@ import (
 
 	"github.com/google/uuid"
 
-	tokendef "github.com/heliantheon/aegis-go/utilities/token"
-	"github.com/heliantheon/aegis/internal/authenticator/factor"
-	commonmail "github.com/heliantheon/common/mail"
+	tokendef "github.com/heliantheons/aegis-go/utilities/token"
+	"github.com/heliantheons/aegis/internal/authenticator/factor"
+	commonmail "github.com/heliantheons/common/mail"
 )
 
 const (

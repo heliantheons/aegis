@@ -9,8 +9,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	autherrors "github.com/heliantheon/aegis/errors"
-	"github.com/heliantheon/aegis/internal/authorize"
+	autherrors "github.com/heliantheons/aegis/errors"
+	"github.com/heliantheons/aegis/internal/authorize"
 )
 
 func tokenContext(form url.Values) *gin.Context {

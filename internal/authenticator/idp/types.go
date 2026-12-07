@@ -1,6 +1,6 @@
 package idp
 
-import "github.com/heliantheon/aegis/config"
+import "github.com/heliantheons/aegis/config"
 
 // IDP 类型常量
 const (

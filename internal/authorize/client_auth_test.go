@@ -4,8 +4,8 @@ import (
 	"crypto/sha256"
 	"testing"
 
-	tokendef "github.com/heliantheon/aegis-go/utilities/token"
-	autherrors "github.com/heliantheon/aegis/errors"
+	tokendef "github.com/heliantheons/aegis-go/utilities/token"
+	autherrors "github.com/heliantheons/aegis/errors"
 )
 
 func TestClientSecretMatches(t *testing.T) {

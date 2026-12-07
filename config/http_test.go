@@ -5,7 +5,7 @@ import (
 	"reflect"
 	"testing"
 
-	baseconfig "github.com/heliantheon/common/config"
+	baseconfig "github.com/heliantheons/common/config"
 )
 
 func TestMain(m *testing.M) {

@@ -634,7 +634,7 @@ type + channel_type + channel 统一了请求结构。不需要为每种验证�
 
 ### 16.2 Challenge 领域事件（CloudEvents v1.0 → `common/eventing`）
 
-当配置了 `[eventing] endpoint`（环境变量 `AEGIS_EVENTING_ENDPOINT`）时，Aegis 通过 `github.com/heliantheon/common/eventing` + `internal/events.ChallengePublisher` 异步向事件总线发布标准 CloudEvents v1.0（`Content-Type: application/cloudevents+json`），失败仅记日志不阻塞认证主链路：
+当配置了 `[eventing] endpoint`（环境变量 `AEGIS_EVENTING_ENDPOINT`）时，Aegis 通过 `github.com/heliantheons/common/eventing` + `internal/events.ChallengePublisher` 异步向事件总线发布标准 CloudEvents v1.0（`Content-Type: application/cloudevents+json`），失败仅记日志不阻塞认证主链路：
 
 | 事件类型 (`type`) | 触发时机 |
 | --- | --- |

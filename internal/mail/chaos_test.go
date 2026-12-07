@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	tokendef "github.com/heliantheon/aegis-go/utilities/token"
-	"github.com/heliantheon/aegis/internal/authenticator/factor"
+	tokendef "github.com/heliantheons/aegis-go/utilities/token"
+	"github.com/heliantheons/aegis/internal/authenticator/factor"
 )
 
 type stubTokenIssuer struct {

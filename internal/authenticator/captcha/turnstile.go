@@ -10,7 +10,7 @@ import (
 
 	"github.com/go-json-experiment/json"
 
-	"github.com/heliantheon/common/logger"
+	"github.com/heliantheons/common/logger"
 )
 
 const (

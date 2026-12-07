@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/heliantheon/aegis/config"
-	"github.com/heliantheon/aegis/internal/types"
+	"github.com/heliantheons/aegis/config"
+	"github.com/heliantheons/aegis/internal/types"
 )
 
 // ==================== Challenge（Redis 临时会话）====================

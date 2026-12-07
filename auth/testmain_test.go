@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	baseconfig "github.com/heliantheon/common/config"
+	baseconfig "github.com/heliantheons/common/config"
 )
 
 // TestMain 将配置隔离到临时目录，所有认证测试共享不可变的测试 issuer。

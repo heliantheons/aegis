@@ -5,7 +5,7 @@ import (
 	"encoding/base64"
 	"fmt"
 
-	pasetokit "github.com/heliantheon/aegis-go/utilities/paseto"
+	pasetokit "github.com/heliantheons/aegis-go/utilities/paseto"
 )
 
 const applicationClientSecretPurpose = "client-secret"

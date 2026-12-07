@@ -11,12 +11,12 @@ import (
 
 	"github.com/tidwall/gjson"
 
-	"github.com/heliantheon/aegis/config"
-	"github.com/heliantheon/aegis/internal/authenticator/idp"
-	"github.com/heliantheon/aegis/internal/cache"
-	"github.com/heliantheon/aegis/internal/types"
-	"github.com/heliantheon/aegis/models"
-	"github.com/heliantheon/common/logger"
+	"github.com/heliantheons/aegis/config"
+	"github.com/heliantheons/aegis/internal/authenticator/idp"
+	"github.com/heliantheons/aegis/internal/cache"
+	"github.com/heliantheons/aegis/internal/types"
+	"github.com/heliantheons/aegis/models"
+	"github.com/heliantheons/common/logger"
 )
 
 const (

@@ -11,10 +11,10 @@ import (
 
 	pquerna_totp "github.com/pquerna/otp/totp"
 
-	"github.com/heliantheon/aegis/internal/cache"
-	"github.com/heliantheon/aegis/models"
-	"github.com/heliantheon/aegis/rpc/hermes"
-	"github.com/heliantheon/common/logger"
+	"github.com/heliantheons/aegis/internal/cache"
+	"github.com/heliantheons/aegis/models"
+	"github.com/heliantheons/aegis/rpc/hermes"
+	"github.com/heliantheons/common/logger"
 )
 
 const (

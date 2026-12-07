@@ -5,9 +5,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/heliantheon/aegis/internal/types"
-	commoneventing "github.com/heliantheon/common/eventing"
-	"github.com/heliantheon/common/logger"
+	"github.com/heliantheons/aegis/internal/types"
+	commoneventing "github.com/heliantheons/common/eventing"
+	"github.com/heliantheons/common/logger"
 )
 
 const (

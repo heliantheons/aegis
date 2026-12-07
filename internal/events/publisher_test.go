@@ -8,8 +8,8 @@ import (
 
 	cloudevents "github.com/cloudevents/sdk-go/v2"
 
-	"github.com/heliantheon/aegis/internal/types"
-	commoneventing "github.com/heliantheon/common/eventing"
+	"github.com/heliantheons/aegis/internal/types"
+	commoneventing "github.com/heliantheons/common/eventing"
 )
 
 func TestChallengePublisherPublishesCloudEvents(t *testing.T) {
