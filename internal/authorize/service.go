@@ -372,52 +372,6 @@ func (s *Service) ExchangeMultiAudienceClientCredentials(
 	return resp, nil
 }
 
-func (s *Service) allowedServiceSet(ctx context.Context, appID string) (map[string]bool, error) {
-	relations, err := s.cache.GetAppServiceRelations(ctx, appID)
-	if err != nil {
-		return nil, autherrors.NewServerError("check relation failed")
-	}
-	allowedSet := make(map[string]bool, len(relations))
-	for _, rel := range relations {
-		allowedSet[rel.ServiceID] = true
-	}
-	return allowedSet, nil
-}
-
-func (s *Service) issueServiceAccessToken(
-	ctx context.Context,
-	app *models.Application,
-	audience, rawScope string,
-) (*TokenResponse, error) {
-	svc, err := s.cache.GetService(ctx, audience)
-	if err != nil {
-		return nil, autherrors.NewInvalidRequestf("service %s not found", audience)
-	}
-	if svc.AccessTokenExpiresIn == 0 {
-		return nil, autherrors.NewInvalidRequestf("access_token_expires_in not configured for service %s", svc.ServiceID)
-	}
-	accessExpiresIn := uintSecToDuration(svc.AccessTokenExpiresIn)
-	normalizedScope := strings.Join(helpers.ParseScopes(rawScope), " ")
-
-	sat := token.NewClaimsBuilder().
-		Issuer(s.tokenSvc.GetIssuer()).
-		ClientID(app.AppID).
-		Audience(svc.ServiceID).
-		ExpiresIn(accessExpiresIn).
-		Build(token.NewServiceAccessTokenBuilder().Scope(normalizedScope))
-
-	accessToken, err := s.tokenSvc.Issue(ctx, sat)
-	if err != nil {
-		return nil, fmt.Errorf("issue service access token failed: %w", err)
-	}
-	return &TokenResponse{
-		AccessToken: accessToken,
-		TokenType:   tokendef.TokenTypeBearer,
-		ExpiresIn:   int(accessExpiresIn.Seconds()),
-		Scope:       normalizedScope,
-	}, nil
-}
-
 // ==================== 关系检查 ====================
 
 // CheckRelation 检查用户是否具有指定的关系
@@ -510,6 +464,52 @@ func (s *Service) RevokeRefreshToken(ctx context.Context, raw string) error {
 // RevokeUserRefreshTokens 撤销用户全部 Refresh Token。
 func (s *Service) RevokeUserRefreshTokens(ctx context.Context, openID string) error {
 	return s.cache.DelUserRefreshTokens(ctx, openID)
+}
+
+func (s *Service) allowedServiceSet(ctx context.Context, appID string) (map[string]bool, error) {
+	relations, err := s.cache.GetAppServiceRelations(ctx, appID)
+	if err != nil {
+		return nil, autherrors.NewServerError("check relation failed")
+	}
+	allowedSet := make(map[string]bool, len(relations))
+	for _, rel := range relations {
+		allowedSet[rel.ServiceID] = true
+	}
+	return allowedSet, nil
+}
+
+func (s *Service) issueServiceAccessToken(
+	ctx context.Context,
+	app *models.Application,
+	audience, rawScope string,
+) (*TokenResponse, error) {
+	svc, err := s.cache.GetService(ctx, audience)
+	if err != nil {
+		return nil, autherrors.NewInvalidRequestf("service %s not found", audience)
+	}
+	if svc.AccessTokenExpiresIn == 0 {
+		return nil, autherrors.NewInvalidRequestf("access_token_expires_in not configured for service %s", svc.ServiceID)
+	}
+	accessExpiresIn := uintSecToDuration(svc.AccessTokenExpiresIn)
+	normalizedScope := strings.Join(helpers.ParseScopes(rawScope), " ")
+
+	sat := token.NewClaimsBuilder().
+		Issuer(s.tokenSvc.GetIssuer()).
+		ClientID(app.AppID).
+		Audience(svc.ServiceID).
+		ExpiresIn(accessExpiresIn).
+		Build(token.NewServiceAccessTokenBuilder().Scope(normalizedScope))
+
+	accessToken, err := s.tokenSvc.Issue(ctx, sat)
+	if err != nil {
+		return nil, fmt.Errorf("issue service access token failed: %w", err)
+	}
+	return &TokenResponse{
+		AccessToken: accessToken,
+		TokenType:   tokendef.TokenTypeBearer,
+		ExpiresIn:   int(accessExpiresIn.Seconds()),
+		Scope:       normalizedScope,
+	}, nil
 }
 
 func (s *Service) authenticateCAT(ctx context.Context, requestedClientID, credential string) (string, error) {
