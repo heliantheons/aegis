@@ -11,9 +11,9 @@ require (
 	github.com/go-webauthn/webauthn v0.15.0
 	github.com/golang-jwt/jwt/v5 v5.3.0
 	github.com/google/uuid v1.6.0
-	github.com/heliantheons/aegis-go/guard v0.0.3
-	github.com/heliantheons/aegis-go/service v0.0.3
-	github.com/heliantheons/aegis-go/utilities v0.0.3
+	github.com/heliantheons/aegis-go/guard v0.0.4
+	github.com/heliantheons/aegis-go/service v0.0.4
+	github.com/heliantheons/aegis-go/utilities v0.0.4
 	github.com/heliantheons/common v0.0.5
 	github.com/pquerna/otp v1.5.0
 	github.com/swaggo/files v1.0.1

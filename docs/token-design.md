@@ -69,7 +69,6 @@ v4.public.<payload>.<footer>
 
 | Claim | 使用者 | 说明 |
 |-------|--------|------|
-| `token_type` | SAT | 显式令牌种类，固定为 `sat`，包含在签名内 |
 | `cli` | UAT, SAT, XAT, SSO | 应用/签发者 ID |
 | `scope` | UAT, SAT | 授权范围（空格分隔） |
 | `ctp` | XAT | 验证方式（ChannelType） |
@@ -212,7 +211,6 @@ kid    = h + base64url(d)    // 总长 51 字符
 
 ```json
 {
-  "token_type": "sat",
   "iss": "https://aegis.heliannuuthus.com/api",
   "cli": "app_123456",
   "aud": "service_789",

@@ -288,7 +288,6 @@ func initEventPublisher(pool *async.Pool, tokenIssuer internalmail.TokenIssuer) 
 	cfg := config.GetEventingConfig()
 	audience := config.GetEventingAudience()
 	clientID := config.GetEventingClientID()
-	scope := config.GetEventingScope()
 	opts := []commoneventing.Option{
 		commoneventing.WithPool(pool),
 		commoneventing.WithErrorHandler(func(ev commoneventing.Event, pubErr error) {
@@ -302,7 +301,7 @@ func initEventPublisher(pool *async.Pool, tokenIssuer internalmail.TokenIssuer) 
 				ClientID(clientID).
 				Audience(audience).
 				ExpiresIn(2 * time.Minute).
-				Build(tokendef.NewServiceAccessTokenBuilder().Scope(scope))
+				Build(tokendef.NewServiceAccessTokenBuilder())
 			return tokenIssuer.Issue(ctx, sat)
 		}))
 	}
