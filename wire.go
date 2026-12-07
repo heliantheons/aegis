@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/heliantheons/aegis-go/utilities/key"
+	tokendef "github.com/heliantheons/aegis-go/utilities/token"
 	"github.com/heliantheons/aegis/auth"
 	"github.com/heliantheons/aegis/config"
 	"github.com/heliantheons/aegis/internal/authenticate"
@@ -88,7 +89,7 @@ func initializeAegis(hermesClient *hermes.Client, cacheManager *cache.Manager) (
 	challengeSvc := challenge.NewService(cacheManager, registry)
 	profileHandler := profile.NewHandler(hermesClient, mfaSvc)
 
-	eventPublisher, err := initEventPublisher(pool)
+	eventPublisher, err := initEventPublisher(pool, tokenSvc)
 	if err != nil {
 		return nil, err
 	}
@@ -283,21 +284,34 @@ func initMailSender(tokenIssuer internalmail.TokenIssuer) (factor.EmailSender, e
 }
 
 // initEventPublisher 初始化领域事件发布器（未配置 eventing.endpoint 时使用空实现）
-func initEventPublisher(pool *async.Pool) (events.Publisher, error) {
+func initEventPublisher(pool *async.Pool, tokenIssuer internalmail.TokenIssuer) (events.Publisher, error) {
 	cfg := config.GetEventingConfig()
-	bus, err := commoneventing.NewFromConfig(
-		config.Cfg(),
-		events.DefaultSource,
+	audience := config.GetEventingAudience()
+	clientID := config.GetEventingClientID()
+	scope := config.GetEventingScope()
+	opts := []commoneventing.Option{
 		commoneventing.WithPool(pool),
 		commoneventing.WithErrorHandler(func(ev commoneventing.Event, pubErr error) {
 			logger.Warnf("[Events] 发布领域事件失败: type=%s subject=%s err=%v", ev.Type(), ev.Subject(), pubErr)
 		}),
-	)
+	}
+	if tokenIssuer != nil {
+		opts = append(opts, commoneventing.WithTokenProvider(func(ctx context.Context) (string, error) {
+			sat := tokendef.NewClaimsBuilder().
+				Issuer(tokenIssuer.GetIssuer()).
+				ClientID(clientID).
+				Audience(audience).
+				ExpiresIn(2 * time.Minute).
+				Build(tokendef.NewServiceAccessTokenBuilder().Scope(scope))
+			return tokenIssuer.Issue(ctx, sat)
+		}))
+	}
+	bus, err := commoneventing.NewFromConfig(config.Cfg(), events.DefaultSource, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("创建领域事件发布器失败: %w", err)
 	}
 	if cfg.Enabled() {
-		logger.Infof("[Auth] 领域事件发布器初始化完成: %s (source=%s)", cfg.Endpoint, cfg.Source)
+		logger.Infof("[Auth] 领域事件发布器初始化完成: %s (source=%s audience=%s client_id=%s)", cfg.Endpoint, cfg.Source, audience, clientID)
 	}
 	return events.NewChallengePublisher(bus), nil
 }

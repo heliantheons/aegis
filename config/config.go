@@ -693,12 +693,41 @@ func validateChaosMailConfig() error {
 
 // ==================== Eventing 配置 ====================
 
-// DefaultEventingSource Aegis Challenge 领域事件默认 Source URN
-const DefaultEventingSource = "urn:heliantheon:aegis:challenge"
+// Eventing 默认配置
+const (
+	DefaultEventingSource   = "urn:heliantheon:aegis:challenge"
+	DefaultEventingAudience = "keryx"
+	DefaultEventingClientID = "aegis"
+	DefaultEventingScope    = "events:publish"
+)
 
 // GetEventingConfig 获取领域事件发布配置（[eventing] endpoint / source / timeout）
 func GetEventingConfig() commoneventing.Config {
 	return commoneventing.LoadConfig(Cfg(), DefaultEventingSource)
+}
+
+// GetEventingAudience 获取事件网关 SAT 目标 audience（默认 keryx）
+func GetEventingAudience() string {
+	if aud := strings.TrimSpace(Cfg().GetString("eventing.audience")); aud != "" {
+		return aud
+	}
+	return DefaultEventingAudience
+}
+
+// GetEventingClientID 获取事件网关 SAT 签发 client_id（默认 aegis）
+func GetEventingClientID() string {
+	if id := strings.TrimSpace(Cfg().GetString("eventing.client-id")); id != "" {
+		return id
+	}
+	return DefaultEventingClientID
+}
+
+// GetEventingScope 获取事件网关 SAT scope（默认 events:publish）
+func GetEventingScope() string {
+	if scope := strings.TrimSpace(Cfg().GetString("eventing.scope")); scope != "" {
+		return scope
+	}
+	return DefaultEventingScope
 }
 
 func validateEventingConfig() error {

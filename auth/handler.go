@@ -1224,6 +1224,11 @@ func (h *Handler) tokenForm(c *gin.Context) {
 	}
 	logger.Infof("[Token] 进入 token 交换 - grant_type: %s, client_id: %s", req.GrantType, req.ClientID)
 
+	if req.GrantType == authorize.GrantTypeClientCredentials {
+		h.handleClientCredentialsForm(c, &app.Application, authentication, req.Audience, req.Scope)
+		return
+	}
+
 	if req.GrantType == authorize.GrantTypeAuthorizationCode {
 		resp, err := h.authorizeSvc.ExchangeAuthCodeForm(c.Request.Context(), &req)
 		if err != nil {
@@ -1246,8 +1251,7 @@ func (h *Handler) tokenForm(c *gin.Context) {
 	c.JSON(http.StatusOK, resp)
 }
 
-// tokenMultiAudience 多 audience token 交换（JSON，仅 authorization_code）
-// audiences 优先从 flow 获取（授权阶段已校验），请求参数作为 fallback
+// tokenMultiAudience JSON token 交换（支持 authorization_code 与 client_credentials）
 func (h *Handler) tokenMultiAudience(c *gin.Context) {
 	var req authorize.MultiAudienceTokenRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -1269,7 +1273,12 @@ func (h *Handler) tokenMultiAudience(c *gin.Context) {
 		return
 	}
 
-	logger.Infof("[Token] 进入多 audience token 交换 - grant_type: %s, client_id: %s", req.GrantType, req.ClientID)
+	logger.Infof("[Token] 进入 JSON token 交换 - grant_type: %s, client_id: %s", req.GrantType, req.ClientID)
+
+	if req.GrantType == authorize.GrantTypeClientCredentials {
+		h.handleClientCredentialsJSON(c, &app.Application, authentication, &req)
+		return
+	}
 
 	resp, err := h.authorizeSvc.ExchangeMultiAudienceToken(c.Request.Context(), &req)
 	if err != nil {
@@ -1279,6 +1288,63 @@ func (h *Handler) tokenMultiAudience(c *gin.Context) {
 	}
 
 	logger.Infof("[Token] 多 audience token 交换成功 - grant_type: %s, client_id: %s", req.GrantType, req.ClientID)
+	c.JSON(http.StatusOK, resp)
+}
+
+func (h *Handler) handleClientCredentialsForm(
+	c *gin.Context,
+	app *models.Application,
+	authentication authorize.ClientAuthentication,
+	audience, scope string,
+) {
+	if authentication.Method == authorize.ClientAuthMethodNone {
+		h.tokenErrorResponse(c, autherrors.NewInvalidClient("confidential client authentication is required for client_credentials"))
+		return
+	}
+	resp, err := h.authorizeSvc.ExchangeClientCredentials(c.Request.Context(), app, audience, scope)
+	if err != nil {
+		logger.Warnf("[Token] client_credentials 交换失败 - client_id: %s, audience: %s, error: %v", app.AppID, audience, err)
+		h.tokenErrorResponse(c, err)
+		return
+	}
+	logger.Infof("[Token] client_credentials 交换成功 - client_id: %s, audience: %s", app.AppID, audience)
+	c.JSON(http.StatusOK, resp)
+}
+
+func (h *Handler) handleClientCredentialsJSON(
+	c *gin.Context,
+	app *models.Application,
+	authentication authorize.ClientAuthentication,
+	req *authorize.MultiAudienceTokenRequest,
+) {
+	if authentication.Method == authorize.ClientAuthMethodNone {
+		h.tokenErrorResponse(c, autherrors.NewInvalidClient("confidential client authentication is required for client_credentials"))
+		return
+	}
+	hasSingle := strings.TrimSpace(req.Audience) != ""
+	hasMulti := len(req.Audiences) > 0
+	if hasSingle == hasMulti {
+		h.tokenErrorResponse(c, autherrors.NewInvalidRequest("exactly one of audience or audiences is required for client_credentials"))
+		return
+	}
+	if hasSingle {
+		resp, err := h.authorizeSvc.ExchangeClientCredentials(c.Request.Context(), app, req.Audience, req.Scope)
+		if err != nil {
+			logger.Warnf("[Token] client_credentials 交换失败 - client_id: %s, audience: %s, error: %v", app.AppID, req.Audience, err)
+			h.tokenErrorResponse(c, err)
+			return
+		}
+		logger.Infof("[Token] client_credentials 交换成功 - client_id: %s, audience: %s", app.AppID, req.Audience)
+		c.JSON(http.StatusOK, resp)
+		return
+	}
+	resp, err := h.authorizeSvc.ExchangeMultiAudienceClientCredentials(c.Request.Context(), app, req.Audiences)
+	if err != nil {
+		logger.Warnf("[Token] 多 audience client_credentials 交换失败 - client_id: %s, error: %v", app.AppID, err)
+		h.tokenErrorResponse(c, err)
+		return
+	}
+	logger.Infof("[Token] 多 audience client_credentials 交换成功 - client_id: %s", app.AppID)
 	c.JSON(http.StatusOK, resp)
 }
 
