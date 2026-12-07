@@ -3,7 +3,7 @@ package cache
 import (
 	"context"
 
-	"github.com/heliantheon/aegis/config"
+	"github.com/heliantheons/aegis/config"
 )
 
 // ==================== AuthFlow（Redis）====================

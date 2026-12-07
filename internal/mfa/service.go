@@ -4,11 +4,11 @@ import (
 	"context"
 	"net/http"
 
-	"github.com/heliantheon/aegis/internal/authenticator/totp"
-	"github.com/heliantheon/aegis/internal/authenticator/webauthn"
-	"github.com/heliantheon/aegis/internal/cache"
-	"github.com/heliantheon/aegis/models"
-	"github.com/heliantheon/aegis/rpc/hermes"
+	"github.com/heliantheons/aegis/internal/authenticator/totp"
+	"github.com/heliantheons/aegis/internal/authenticator/webauthn"
+	"github.com/heliantheons/aegis/internal/cache"
+	"github.com/heliantheons/aegis/models"
+	"github.com/heliantheons/aegis/rpc/hermes"
 )
 
 // Service coordinates MFA enrollment and credential management.

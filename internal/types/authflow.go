@@ -8,9 +8,9 @@ import (
 
 	"github.com/go-json-experiment/json"
 
-	"github.com/heliantheon/aegis/models"
-	"github.com/heliantheon/common/binding"
-	"github.com/heliantheon/common/helpers"
+	"github.com/heliantheons/aegis/models"
+	"github.com/heliantheons/common/binding"
+	"github.com/heliantheons/common/helpers"
 )
 
 // FlowState 认证流程状态

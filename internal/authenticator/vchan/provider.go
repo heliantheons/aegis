@@ -4,7 +4,7 @@ package vchan
 import (
 	"context"
 
-	"github.com/heliantheon/aegis/internal/types"
+	"github.com/heliantheons/aegis/internal/types"
 )
 
 // Provider 验证渠道提供者接口

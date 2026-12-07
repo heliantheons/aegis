@@ -5,8 +5,8 @@ import (
 	"math"
 	"time"
 
-	"github.com/heliantheon/aegis/internal/types"
-	"github.com/heliantheon/aegis/models"
+	"github.com/heliantheons/aegis/internal/types"
+	"github.com/heliantheons/aegis/models"
 )
 
 // ChallengeRequired 是 types.ChallengeRequired 的别名

@@ -3,11 +3,11 @@ package authenticate
 import (
 	"context"
 
-	autherrors "github.com/heliantheon/aegis/errors"
-	"github.com/heliantheon/aegis/internal/authenticator"
-	"github.com/heliantheon/aegis/internal/authenticator/vchan"
-	"github.com/heliantheon/aegis/internal/types"
-	"github.com/heliantheon/common/helpers"
+	autherrors "github.com/heliantheons/aegis/errors"
+	"github.com/heliantheons/aegis/internal/authenticator"
+	"github.com/heliantheons/aegis/internal/authenticator/vchan"
+	"github.com/heliantheons/aegis/internal/types"
+	"github.com/heliantheons/common/helpers"
 )
 
 // 编译期接口检查

@@ -4,14 +4,14 @@ import (
 	"context"
 	"strings"
 
-	tokendef "github.com/heliantheon/aegis-go/utilities/token"
-	"github.com/heliantheon/aegis/config"
-	autherrors "github.com/heliantheon/aegis/errors"
-	"github.com/heliantheon/aegis/internal/authenticator"
-	"github.com/heliantheon/aegis/internal/authenticator/factor"
-	"github.com/heliantheon/aegis/internal/types"
-	"github.com/heliantheon/common/accessctl"
-	"github.com/heliantheon/common/logger"
+	tokendef "github.com/heliantheons/aegis-go/utilities/token"
+	"github.com/heliantheons/aegis/config"
+	autherrors "github.com/heliantheons/aegis/errors"
+	"github.com/heliantheons/aegis/internal/authenticator"
+	"github.com/heliantheons/aegis/internal/authenticator/factor"
+	"github.com/heliantheons/aegis/internal/types"
+	"github.com/heliantheons/common/accessctl"
+	"github.com/heliantheons/common/logger"
 )
 
 // ChallengeTokenVerifier challenge-token 验证能力接口

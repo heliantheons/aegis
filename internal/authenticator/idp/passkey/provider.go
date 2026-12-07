@@ -6,11 +6,11 @@ import (
 	"encoding/base64"
 	"fmt"
 
-	"github.com/heliantheon/aegis/internal/authenticator/idp"
-	"github.com/heliantheon/aegis/internal/authenticator/webauthn"
-	"github.com/heliantheon/aegis/internal/types"
-	"github.com/heliantheon/aegis/models"
-	"github.com/heliantheon/common/logger"
+	"github.com/heliantheons/aegis/internal/authenticator/idp"
+	"github.com/heliantheons/aegis/internal/authenticator/webauthn"
+	"github.com/heliantheons/aegis/internal/types"
+	"github.com/heliantheons/aegis/models"
+	"github.com/heliantheons/common/logger"
 )
 
 const (

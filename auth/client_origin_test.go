@@ -17,13 +17,13 @@ import (
 	"github.com/gin-gonic/gin"
 	"google.golang.org/grpc"
 
-	"github.com/heliantheon/aegis/config"
-	"github.com/heliantheon/aegis/internal/authorize"
-	"github.com/heliantheon/aegis/internal/cache"
-	"github.com/heliantheon/aegis/internal/provision"
-	hermesv1 "github.com/heliantheon/aegis/internal/rpc/hermes/v1"
-	"github.com/heliantheon/aegis/rpc/hermes"
-	pkgredis "github.com/heliantheon/common/redis"
+	"github.com/heliantheons/aegis/config"
+	"github.com/heliantheons/aegis/internal/authorize"
+	"github.com/heliantheons/aegis/internal/cache"
+	"github.com/heliantheons/aegis/internal/provision"
+	hermesv1 "github.com/heliantheons/aegis/internal/rpc/hermes/v1"
+	"github.com/heliantheons/aegis/rpc/hermes"
+	pkgredis "github.com/heliantheons/common/redis"
 )
 
 // Exercise the real cache/Hermes read-through without a network dependency.

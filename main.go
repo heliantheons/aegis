@@ -11,16 +11,16 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
-	"github.com/heliantheon/aegis-go/guard"
-	"github.com/heliantheon/aegis/auth"
-	aegisconfig "github.com/heliantheon/aegis/config"
-	"github.com/heliantheon/aegis/internal/cache"
-	"github.com/heliantheon/aegis/middleware"
-	hermesrpc "github.com/heliantheon/aegis/rpc/hermes"
-	"github.com/heliantheon/common/config"
-	"github.com/heliantheon/common/logger"
-	"github.com/heliantheon/common/observability"
-	pkgredis "github.com/heliantheon/common/redis"
+	"github.com/heliantheons/aegis-go/guard"
+	"github.com/heliantheons/aegis/auth"
+	aegisconfig "github.com/heliantheons/aegis/config"
+	"github.com/heliantheons/aegis/internal/cache"
+	"github.com/heliantheons/aegis/middleware"
+	hermesrpc "github.com/heliantheons/aegis/rpc/hermes"
+	"github.com/heliantheons/common/config"
+	"github.com/heliantheons/common/logger"
+	"github.com/heliantheons/common/observability"
+	pkgredis "github.com/heliantheons/common/redis"
 )
 
 func main() {

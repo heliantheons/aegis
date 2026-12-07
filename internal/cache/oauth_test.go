@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/heliantheon/aegis/internal/authenticator/idp"
-	pkgredis "github.com/heliantheon/common/redis"
+	"github.com/heliantheons/aegis/internal/authenticator/idp"
+	pkgredis "github.com/heliantheons/common/redis"
 )
 
 type oauthRedisStub struct {

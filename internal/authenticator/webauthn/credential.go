@@ -7,7 +7,7 @@ import (
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
 
-	"github.com/heliantheon/aegis/models"
+	"github.com/heliantheons/aegis/models"
 )
 
 // StoredWebAuthnCredential 存储的 WebAuthn 凭证（用于缓存层传递）

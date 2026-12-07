@@ -3,8 +3,8 @@ package authorize
 import (
 	"testing"
 
-	"github.com/heliantheon/aegis/internal/types"
-	"github.com/heliantheon/aegis/models"
+	"github.com/heliantheons/aegis/internal/types"
+	"github.com/heliantheons/aegis/models"
 )
 
 func TestRequiredIdentityTypesFollowAudienceShape(t *testing.T) {

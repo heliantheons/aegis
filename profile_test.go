@@ -15,13 +15,13 @@ import (
 	"github.com/gin-gonic/gin"
 	"google.golang.org/grpc"
 
-	"github.com/heliantheon/aegis-go/utilities/key"
-	pkgtoken "github.com/heliantheon/aegis-go/utilities/token"
-	"github.com/heliantheon/aegis/auth"
-	hermesv1 "github.com/heliantheon/aegis/internal/rpc/hermes/v1"
-	internaltoken "github.com/heliantheon/aegis/internal/token"
-	"github.com/heliantheon/aegis/profile"
-	"github.com/heliantheon/aegis/rpc/hermes"
+	"github.com/heliantheons/aegis-go/utilities/key"
+	pkgtoken "github.com/heliantheons/aegis-go/utilities/token"
+	"github.com/heliantheons/aegis/auth"
+	hermesv1 "github.com/heliantheons/aegis/internal/rpc/hermes/v1"
+	internaltoken "github.com/heliantheons/aegis/internal/token"
+	"github.com/heliantheons/aegis/profile"
+	"github.com/heliantheons/aegis/rpc/hermes"
 )
 
 type profileUserRegistry struct {

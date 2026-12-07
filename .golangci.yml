@@ -148,17 +148,17 @@ formatters:
   settings:
     goimports:
       local-prefixes:
-        - github.com/heliantheon/common
-        - github.com/heliantheon/hermes
-        - github.com/heliantheon/aegis
-        - github.com/heliantheon/ambrosia
-        - github.com/heliantheon/chaos
+        - github.com/heliantheons/common
+        - github.com/heliantheons/hermes
+        - github.com/heliantheons/aegis
+        - github.com/heliantheons/ambrosia
+        - github.com/heliantheons/chaos
 
     gci:
       sections:
         - standard
         - default
-        - prefix(github.com/heliantheon/common,github.com/heliantheon/aegis-go,github.com/heliantheon/hermes,github.com/heliantheon/aegis,github.com/heliantheon/ambrosia,github.com/heliantheon/chaos)
+        - prefix(github.com/heliantheons/common,github.com/heliantheons/aegis-go,github.com/heliantheons/hermes,github.com/heliantheons/aegis,github.com/heliantheons/ambrosia,github.com/heliantheons/chaos)
       custom-order: true
 
   exclusions:

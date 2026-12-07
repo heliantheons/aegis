@@ -15,18 +15,18 @@ import (
 
 	"github.com/go-json-experiment/json"
 
-	tokendef "github.com/heliantheon/aegis-go/utilities/token"
-	"github.com/heliantheon/aegis/config"
-	autherrors "github.com/heliantheon/aegis/errors"
-	"github.com/heliantheon/aegis/internal/cache"
-	"github.com/heliantheon/aegis/internal/token"
-	"github.com/heliantheon/aegis/internal/types"
-	"github.com/heliantheon/aegis/internal/user"
-	"github.com/heliantheon/aegis/models"
-	"github.com/heliantheon/aegis/rpc/hermes"
-	"github.com/heliantheon/common/async"
-	"github.com/heliantheon/common/helpers"
-	"github.com/heliantheon/common/logger"
+	tokendef "github.com/heliantheons/aegis-go/utilities/token"
+	"github.com/heliantheons/aegis/config"
+	autherrors "github.com/heliantheons/aegis/errors"
+	"github.com/heliantheons/aegis/internal/cache"
+	"github.com/heliantheons/aegis/internal/token"
+	"github.com/heliantheons/aegis/internal/types"
+	"github.com/heliantheons/aegis/internal/user"
+	"github.com/heliantheons/aegis/models"
+	"github.com/heliantheons/aegis/rpc/hermes"
+	"github.com/heliantheons/common/async"
+	"github.com/heliantheons/common/helpers"
+	"github.com/heliantheons/common/logger"
 )
 
 // Service 授权服务

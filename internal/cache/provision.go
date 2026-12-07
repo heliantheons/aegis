@@ -4,9 +4,9 @@ import (
 	"context"
 	"fmt"
 
-	pasetokit "github.com/heliantheon/aegis-go/utilities/paseto"
-	"github.com/heliantheon/aegis/config"
-	"github.com/heliantheon/aegis/models"
+	pasetokit "github.com/heliantheons/aegis-go/utilities/paseto"
+	"github.com/heliantheons/aegis/config"
+	"github.com/heliantheons/aegis/models"
 )
 
 // Key 统一密钥结构（派生后的 raw bytes）。

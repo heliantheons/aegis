@@ -14,9 +14,9 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 
-	pkgservice "github.com/heliantheon/aegis-go/service"
-	"github.com/heliantheon/aegis-go/utilities/key"
-	tokendef "github.com/heliantheon/aegis-go/utilities/token"
+	pkgservice "github.com/heliantheons/aegis-go/service"
+	"github.com/heliantheons/aegis-go/utilities/key"
+	tokendef "github.com/heliantheons/aegis-go/utilities/token"
 )
 
 func TestOIDCIDTokenAndPublishedJWK(t *testing.T) {

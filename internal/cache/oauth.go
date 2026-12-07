@@ -8,9 +8,9 @@ import (
 
 	"github.com/go-json-experiment/json"
 
-	"github.com/heliantheon/aegis/config"
-	"github.com/heliantheon/aegis/internal/authenticator/idp"
-	pkgredis "github.com/heliantheon/common/redis"
+	"github.com/heliantheons/aegis/config"
+	"github.com/heliantheons/aegis/internal/authenticator/idp"
+	pkgredis "github.com/heliantheons/common/redis"
 )
 
 // ErrOAuthTransactionNotFound indicates an invalid, expired, or already-consumed state.

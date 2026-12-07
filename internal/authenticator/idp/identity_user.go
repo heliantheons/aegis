@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 
-	"github.com/heliantheon/aegis/models"
-	"github.com/heliantheon/aegis/rpc/hermes"
+	"github.com/heliantheons/aegis/models"
+	"github.com/heliantheons/aegis/rpc/hermes"
 )
 
 var errIdentityUserNotFound = errors.New("user not found")

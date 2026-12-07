@@ -3,7 +3,7 @@ package webauthn
 import (
 	"github.com/go-webauthn/webauthn/webauthn"
 
-	"github.com/heliantheon/aegis/models"
+	"github.com/heliantheons/aegis/models"
 )
 
 // User 实现 webauthn.User 接口

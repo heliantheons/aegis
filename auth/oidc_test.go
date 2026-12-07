@@ -14,13 +14,13 @@ import (
 	"github.com/gin-gonic/gin"
 	"google.golang.org/grpc"
 
-	"github.com/heliantheon/aegis/config"
-	"github.com/heliantheon/aegis/internal/cache"
-	"github.com/heliantheon/aegis/internal/provision"
-	hermesv1 "github.com/heliantheon/aegis/internal/rpc/hermes/v1"
-	"github.com/heliantheon/aegis/internal/types"
-	"github.com/heliantheon/aegis/models"
-	"github.com/heliantheon/aegis/rpc/hermes"
+	"github.com/heliantheons/aegis/config"
+	"github.com/heliantheons/aegis/internal/cache"
+	"github.com/heliantheons/aegis/internal/provision"
+	hermesv1 "github.com/heliantheons/aegis/internal/rpc/hermes/v1"
+	"github.com/heliantheons/aegis/internal/types"
+	"github.com/heliantheons/aegis/models"
+	"github.com/heliantheons/aegis/rpc/hermes"
 )
 
 func standardAuthorizationQuery() url.Values {

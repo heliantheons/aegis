@@ -3,8 +3,8 @@ package provision
 import (
 	"context"
 
-	"github.com/heliantheon/aegis/internal/cache"
-	"github.com/heliantheon/aegis/models"
+	"github.com/heliantheons/aegis/internal/cache"
+	"github.com/heliantheons/aegis/models"
 )
 
 // Service 提供应用、服务、关系及连接配置的业务查询，内部通过缓存代理访问 Hermes。

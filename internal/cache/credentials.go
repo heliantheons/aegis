@@ -8,8 +8,8 @@ import (
 	"github.com/go-json-experiment/json"
 	"github.com/go-webauthn/webauthn/webauthn"
 
-	"github.com/heliantheon/aegis/config"
-	"github.com/heliantheon/common/helpers"
+	"github.com/heliantheons/aegis/config"
+	"github.com/heliantheons/common/helpers"
 )
 
 type TOTPEnrollmentSession struct {

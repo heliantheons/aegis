@@ -5,9 +5,9 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/heliantheon/aegis/models"
-	"github.com/heliantheon/aegis/rpc/hermes"
-	"github.com/heliantheon/common/logger"
+	"github.com/heliantheons/aegis/models"
+	"github.com/heliantheons/aegis/rpc/hermes"
+	"github.com/heliantheons/common/logger"
 )
 
 // CredentialService owns MFA credential inventory operations.

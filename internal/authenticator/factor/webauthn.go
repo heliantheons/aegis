@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"net/mail"
 
-	"github.com/heliantheon/aegis/internal/authenticator/webauthn"
-	"github.com/heliantheon/aegis/internal/types"
-	"github.com/heliantheon/aegis/models"
-	"github.com/heliantheon/aegis/rpc/hermes"
-	"github.com/heliantheon/common/logger"
+	"github.com/heliantheons/aegis/internal/authenticator/webauthn"
+	"github.com/heliantheons/aegis/internal/types"
+	"github.com/heliantheons/aegis/models"
+	"github.com/heliantheons/aegis/rpc/hermes"
+	"github.com/heliantheons/common/logger"
 )
 
 // WebAuthnProvider WebAuthn 认证因子 Provider

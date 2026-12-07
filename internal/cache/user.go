@@ -3,8 +3,8 @@ package cache
 import (
 	"context"
 
-	"github.com/heliantheon/aegis/config"
-	"github.com/heliantheon/aegis/models"
+	"github.com/heliantheons/aegis/config"
+	"github.com/heliantheons/aegis/models"
 )
 
 // ==================== User（read-through 缓存）====================

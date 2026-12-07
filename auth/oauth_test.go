@@ -4,7 +4,7 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/heliantheon/aegis/internal/authenticator/idp"
+	"github.com/heliantheons/aegis/internal/authenticator/idp"
 )
 
 func TestValidateOAuthAuthorizationURL(t *testing.T) {

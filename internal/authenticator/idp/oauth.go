@@ -8,7 +8,7 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/heliantheon/aegis/internal/types"
+	"github.com/heliantheons/aegis/internal/types"
 )
 
 const oauthRandomBytes = 32
