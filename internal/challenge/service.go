@@ -2,6 +2,7 @@ package challenge
 
 import (
 	"context"
+	"fmt"
 	"slices"
 
 	autherrors "github.com/heliantheons/aegis/errors"
@@ -119,7 +120,7 @@ func (s *Service) Exchange(ctx context.Context, channelType, code string) (princ
 // Save persists the Challenge to cache
 func (s *Service) Save(ctx context.Context, challenge *types.Challenge) error {
 	if err := s.cache.SaveChallenge(ctx, challenge); err != nil {
-		return autherrors.NewServerErrorf("save challenge: %v", err)
+		return fmt.Errorf("save challenge: %w", err)
 	}
 	return nil
 }

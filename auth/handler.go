@@ -31,6 +31,7 @@ import (
 	"github.com/heliantheons/aegis/models"
 	"github.com/heliantheons/aegis/profile"
 	"github.com/heliantheons/common/async"
+	"github.com/heliantheons/common/errs"
 	"github.com/heliantheons/common/helpers"
 	"github.com/heliantheons/common/logger"
 )
@@ -151,7 +152,7 @@ func (h *Handler) Authorize(c *gin.Context) {
 	}
 	if flow.State != types.FlowStateCompleted {
 		if err := h.authenticateSvc.SaveFlow(ctx, flow); err != nil {
-			h.respondAuthorizeError(c, autherrors.NewServerError("save flow failed"))
+			h.respondAuthorizeError(c, fmt.Errorf("save flow: %w", err))
 			return
 		}
 	}
@@ -381,7 +382,11 @@ func (h *Handler) InitiateChallenge(c *gin.Context) {
 	// 1. 获取 ServiceChallengeSetting
 	setting, err := h.challengeSvc.GetServiceChallengeSetting(ctx, req.Audience, req.Type)
 	if err != nil {
-		h.errorResponse(c, autherrors.NewInvalidRequestf("challenge type %q is not configured for service %s", req.Type, req.Audience))
+		if errs.IsKind(err, errs.KindNotFound) {
+			h.errorResponse(c, autherrors.NewInvalidRequestf("challenge type %q is not configured for service %s", req.Type, req.Audience))
+			return
+		}
+		h.errorResponse(c, err)
 		return
 	}
 
@@ -681,7 +686,11 @@ func (h *Handler) PublicKeys(c *gin.Context) {
 
 	publicKey, err := h.authorizeSvc.GetPublicKey(c.Request.Context(), clientID)
 	if err != nil {
-		h.errorResponse(c, autherrors.NewClientNotFound(err.Error()))
+		if errs.IsKind(err, errs.KindNotFound) {
+			h.errorResponse(c, autherrors.NewClientNotFound("client not found"))
+			return
+		}
+		h.errorResponse(c, err)
 		return
 	}
 
@@ -805,10 +814,10 @@ func collectAudiences(req *types.AuthRequest) ([]string, *autherrors.AuthError) 
 	return audiences, nil
 }
 
-func (h *Handler) validateAudiences(ctx context.Context, clientID string, audiences []string) ([]models.Service, *autherrors.AuthError) {
+func (h *Handler) validateAudiences(ctx context.Context, clientID string, audiences []string) ([]models.Service, error) {
 	relations, err := h.provisionSvc.GetAppServiceRelations(ctx, clientID)
 	if err != nil {
-		return nil, autherrors.NewServerError("check relation failed")
+		return nil, fmt.Errorf("check relation: %w", err)
 	}
 	allowedSet := make(map[string]bool, len(relations))
 	for _, rel := range relations {
@@ -819,7 +828,10 @@ func (h *Handler) validateAudiences(ctx context.Context, clientID string, audien
 	for _, aud := range audiences {
 		s, err := h.provisionSvc.GetService(ctx, aud)
 		if err != nil {
-			return nil, autherrors.NewServiceNotFoundf("service not found: %s", aud)
+			if errs.IsKind(err, errs.KindNotFound) {
+				return nil, autherrors.NewServiceNotFoundf("service not found: %s", aud)
+			}
+			return nil, err
 		}
 		if !allowedSet[aud] {
 			return nil, autherrors.NewAccessDeniedf("application %s has no access to service %s", clientID, aud)
@@ -885,7 +897,7 @@ func (h *Handler) resolveUser(ctx context.Context, flow *types.AuthFlow) error {
 
 	identity := flow.GetIdentity(connection)
 	if identity == nil {
-		return autherrors.NewServerError("identity not found in flow")
+		return errs.Internal(errors.New("identity not found in flow"))
 	}
 
 	// 1. 查询用户的全部身份
@@ -927,12 +939,12 @@ func (h *Handler) resolveUser(ctx context.Context, flow *types.AuthFlow) error {
 	// 2. 找到当前域下的 global 身份，获取用户信息
 	globalIdentity := allIdentities.FindByDomainAndIDP(domain, idp.TypeGlobal)
 	if globalIdentity == nil {
-		return autherrors.NewServerError("global identity not found for domain")
+		return errs.Internal(errors.New("global identity not found for domain"))
 	}
 
 	u, err := h.userSvc.GetUser(ctx, globalIdentity.UID)
 	if err != nil {
-		return autherrors.NewServerError("user not found after identity resolved")
+		return fmt.Errorf("get user after identity resolved: %w", err)
 	}
 
 	// 回写到 flow
@@ -1052,7 +1064,7 @@ func (h *Handler) handleExchange(c *gin.Context, ctx context.Context, req *chall
 	tokenStr, err := h.tokenSvc.Issue(ctx, ct)
 	if err != nil {
 		logger.Errorf("[Exchange Challenge] 签发 ChallengeToken 失败: %v", err)
-		h.errorResponse(c, autherrors.NewServerError("issue challenge token failed"))
+		h.errorResponse(c, fmt.Errorf("issue challenge token: %w", err))
 		return
 	}
 
@@ -1116,7 +1128,7 @@ func (h *Handler) handleMainVerification(c *gin.Context, ctx context.Context, ch
 	}
 
 	if ch.Channel == "" {
-		h.errorResponse(c, autherrors.NewServerError("challenge subject is empty"))
+		h.errorResponse(c, errs.Internal(errors.New("challenge subject is empty")))
 		return
 	}
 
@@ -1136,7 +1148,7 @@ func (h *Handler) handleMainVerification(c *gin.Context, ctx context.Context, ch
 	tokenStr, err := h.tokenSvc.Issue(ctx, ct)
 	if err != nil {
 		logger.Errorf("[验证 Challenge] 签发 ChallengeToken 失败: %v", err)
-		h.errorResponse(c, autherrors.NewServerErrorf("issue challenge token: %v", err))
+		h.errorResponse(c, fmt.Errorf("issue challenge token: %w", err))
 		return
 	}
 	h.eventPublisher().PublishChallengeVerified(ctx, ch, c.ClientIP())
@@ -1188,7 +1200,7 @@ func (h *Handler) initiateChallenge(ctx context.Context, ch *types.Challenge) er
 	}
 	if err := h.eventPublisher().PublishChallengeInitiated(ctx, ch, ch.IP); err != nil {
 		logger.Errorf("[Challenge] 发布发起事件失败: id=%s channel_type=%s err=%v", ch.ID, ch.ChannelType, err)
-		return autherrors.NewServerError("failed to dispatch verification challenge")
+		return fmt.Errorf("dispatch verification challenge: %w", err)
 	}
 	return nil
 }
@@ -1391,7 +1403,7 @@ func (h *Handler) authorizeAndGenerateCode(ctx context.Context, flow *types.Auth
 	// 3. 生成授权码并回写到 flow.AuthCode
 	if err := h.authorizeSvc.GenerateAuthCode(ctx, flow); err != nil {
 		logger.Errorf("[Handler] 生成授权码失败: %v", err)
-		return autherrors.NewServerError(err.Error())
+		return fmt.Errorf("generate auth code: %w", err)
 	}
 
 	return nil
@@ -1402,7 +1414,7 @@ func (h *Handler) authorizeAndGenerateCode(ctx context.Context, flow *types.Auth
 // tokenErrorResponse Token 接口专用错误响应
 // 保留原始错误类型（如 invalid_request→400），返回 OAuth 2.0 规范的 error/error_description
 func (h *Handler) tokenErrorResponse(c *gin.Context, err error) {
-	authErr := autherrors.ToAuthError(err)
+	authErr := autherrors.Resolve(c, err)
 	if authErr.Code == autherrors.CodeInvalidClient {
 		c.Header("WWW-Authenticate", `Basic realm="token"`)
 	}
@@ -1480,7 +1492,7 @@ func tokenEndpointBearerCAT(authorization string) (string, bool) {
 // errorResponse 统一错误响应
 // 仅返回 HTTP status code；有附加数据时（429 retry_after、428 required）发送 data
 func (h *Handler) errorResponse(c *gin.Context, err error) {
-	authErr := autherrors.ToAuthError(err)
+	authErr := autherrors.Resolve(c, err)
 	if len(authErr.Data) > 0 {
 		c.JSON(authErr.HTTPStatus, authErr.Data)
 	} else {

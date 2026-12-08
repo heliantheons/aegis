@@ -2,9 +2,9 @@ package user
 
 import (
 	"context"
+	"fmt"
 	"time"
 
-	autherrors "github.com/heliantheons/aegis/errors"
 	"github.com/heliantheons/aegis/internal/cache"
 	"github.com/heliantheons/aegis/models"
 	"github.com/heliantheons/aegis/rpc/hermes"
@@ -70,7 +70,7 @@ func (s *Service) LinkIdentity(ctx context.Context, identity *models.UserIdentit
 func (s *Service) CreateUser(ctx context.Context, identity *models.UserIdentity, userInfo *models.TUserInfo) (models.Identities, error) {
 	newUser, err := s.hermes.CreateUser(ctx, identity, userInfo)
 	if err != nil {
-		return nil, autherrors.NewServerError("user creation failed")
+		return nil, fmt.Errorf("create user: %w", err)
 	}
 
 	s.cache.CacheUser(newUser)

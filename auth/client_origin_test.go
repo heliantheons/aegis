@@ -16,6 +16,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/heliantheons/aegis/config"
 	"github.com/heliantheons/aegis/internal/authorize"
@@ -51,7 +53,7 @@ func (s *originHermesConn) Invoke(_ context.Context, method string, args, reply 
 			app.AllowedOrigins = []string{"https://b.example"}
 		case "empty":
 		default:
-			return fmt.Errorf("unknown application %q", id)
+			return status.Errorf(codes.NotFound, "unknown application %q", id)
 		}
 		return nil
 	case strings.HasSuffix(method, "/GetKeys"):

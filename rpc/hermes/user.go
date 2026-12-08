@@ -3,7 +3,6 @@ package hermes
 import (
 	"context"
 	"errors"
-	"fmt"
 	"time"
 
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -18,7 +17,7 @@ import (
 func (c *Client) GetUserByOpenID(ctx context.Context, openid string) (*models.UserWithDecrypted, error) {
 	resp, err := c.user.GetDecryptedUser(ctx, &hermesv1.OpenIDRequest{Openid: openid})
 	if err != nil {
-		return nil, classifyUserLookupError(ctx, err)
+		return nil, classifyLookupError(ctx, err, "user not found")
 	}
 	user := decryptedUserFromProto(resp)
 	if user == nil || user.OpenID != openid {
@@ -27,30 +26,10 @@ func (c *Client) GetUserByOpenID(ctx context.Context, openid string) (*models.Us
 	return user, nil
 }
 
-// classifyUserLookupError maps a Hermes user-lookup RPC error into a caller-safe
-// platform Kind. Upstream rejections other than NotFound (such as service auth
-// failures or upstream-side cancellations) are internal system failures.
-func classifyUserLookupError(ctx context.Context, err error) error {
-	rpcErr := errs.FromGRPC(err)
-	switch errs.KindOf(rpcErr) {
-	case errs.KindNotFound:
-		return errs.Wrap(errs.KindNotFound, "user not found", rpcErr)
-	case errs.KindUnavailable, errs.KindDeadlineExceeded:
-		return rpcErr
-	case errs.KindCanceled:
-		if errors.Is(ctx.Err(), context.Canceled) {
-			return rpcErr
-		}
-		return errs.Internal(rpcErr)
-	default:
-		return errs.Internal(rpcErr)
-	}
-}
-
 func (c *Client) GetUserByEmail(ctx context.Context, email string) (*models.UserWithDecrypted, error) {
 	resp, err := c.user.GetByEmail(ctx, &hermesv1.GetByEmailRequest{Email: email})
 	if err != nil {
-		return nil, err
+		return nil, classifyLookupError(ctx, err, "user not found")
 	}
 	return decryptedUserFromProto(resp), nil
 }
@@ -58,7 +37,7 @@ func (c *Client) GetUserByEmail(ctx context.Context, email string) (*models.User
 func (c *Client) GetUserByPhone(ctx context.Context, phone string) (*models.UserWithDecrypted, error) {
 	resp, err := c.user.GetByPhonePlain(ctx, &hermesv1.GetByPhonePlainRequest{Phone: phone})
 	if err != nil {
-		return nil, err
+		return nil, classifyLookupError(ctx, err, "user not found")
 	}
 	return decryptedUserFromProto(resp), nil
 }
@@ -96,7 +75,7 @@ func (c *Client) CreateUser(ctx context.Context, identity *models.UserIdentity, 
 	}
 	resp, err := c.user.CreateUser(ctx, pbReq)
 	if err != nil {
-		return nil, fmt.Errorf("创建用户失败: %w", err)
+		return nil, classifyRPCError(ctx, err)
 	}
 	return decryptedUserFromProto(resp), nil
 }
@@ -121,7 +100,7 @@ func (c *Client) PatchUser(ctx context.Context, openid string, updates map[strin
 	}
 	_, err := c.user.PatchUser(ctx, pbReq)
 	if err != nil {
-		return fmt.Errorf("更新用户失败: %w", err)
+		return classifyRPCError(ctx, err)
 	}
 	return nil
 }
@@ -139,7 +118,7 @@ func setStringPatch(updates map[string]any, key string, target **string) {
 func (c *Client) ListUserIdentities(ctx context.Context, openid string) (models.Identities, error) {
 	resp, err := c.user.GetIdentities(ctx, &hermesv1.OpenIDRequest{Openid: openid})
 	if err != nil {
-		return nil, err
+		return nil, classifyRPCError(ctx, err)
 	}
 	identities := make(models.Identities, 0, len(resp.Identities))
 	for _, id := range resp.Identities {
@@ -155,7 +134,7 @@ func (c *Client) ListIdentitiesByIdentity(ctx context.Context, domain, idp, tOpe
 		TOpenid: tOpenID,
 	})
 	if err != nil {
-		return nil, err
+		return nil, classifyRPCError(ctx, err)
 	}
 	identities := make(models.Identities, 0, len(resp.Identities))
 	for _, id := range resp.Identities {
@@ -175,7 +154,7 @@ func (c *Client) CreateIdentity(ctx context.Context, identity *models.UserIdenti
 		pbReq.RawData = &identity.RawData
 	}
 	_, err := c.user.AddIdentity(ctx, pbReq)
-	return err
+	return classifyRPCError(ctx, err)
 }
 
 // ==================== Credential ====================
@@ -191,7 +170,7 @@ func (c *Client) CreateCredential(ctx context.Context, cred *models.UserCredenti
 		pbReq.CredentialId = cred.CredentialID
 	}
 	_, err := c.user.CreateCredential(ctx, pbReq)
-	return err
+	return classifyRPCError(ctx, err)
 }
 
 func (c *Client) DeleteCredential(ctx context.Context, openid, credentialID string) error {
@@ -199,7 +178,7 @@ func (c *Client) DeleteCredential(ctx context.Context, openid, credentialID stri
 		Openid:       openid,
 		CredentialId: credentialID,
 	})
-	return err
+	return classifyRPCError(ctx, err)
 }
 
 func (c *Client) DeleteUserCredentialsByType(ctx context.Context, openid, credType string) error {
@@ -207,13 +186,13 @@ func (c *Client) DeleteUserCredentialsByType(ctx context.Context, openid, credTy
 		Openid: openid,
 		Type:   credType,
 	})
-	return err
+	return classifyRPCError(ctx, err)
 }
 
 func (c *Client) GetOpenIDByCredentialID(ctx context.Context, credentialID string) (string, error) {
 	resp, err := c.user.GetOpenIDByCredentialID(ctx, &hermesv1.CredentialIDRequest{CredentialId: credentialID})
 	if err != nil {
-		return "", err
+		return "", classifyLookupError(ctx, err, "credential not found")
 	}
 	return resp.Openid, nil
 }
@@ -221,7 +200,7 @@ func (c *Client) GetOpenIDByCredentialID(ctx context.Context, credentialID strin
 func (c *Client) ListUserCredentials(ctx context.Context, openid string) ([]models.UserCredential, error) {
 	resp, err := c.user.GetUserCredentials(ctx, &hermesv1.OpenIDRequest{Openid: openid})
 	if err != nil {
-		return nil, err
+		return nil, classifyRPCError(ctx, err)
 	}
 	creds := make([]models.UserCredential, 0, len(resp.Credentials))
 	for _, cr := range resp.Credentials {
@@ -236,7 +215,7 @@ func (c *Client) ListUserCredentialsByType(ctx context.Context, openid, credType
 		Type:   credType,
 	})
 	if err != nil {
-		return nil, err
+		return nil, classifyRPCError(ctx, err)
 	}
 	creds := make([]models.UserCredential, 0, len(resp.Credentials))
 	for _, cr := range resp.Credentials {
@@ -248,7 +227,7 @@ func (c *Client) ListUserCredentialsByType(ctx context.Context, openid, credType
 func (c *Client) GetCredentialByID(ctx context.Context, credentialID string) (*models.UserCredential, error) {
 	resp, err := c.user.GetCredentialByID(ctx, &hermesv1.CredentialIDRequest{CredentialId: credentialID})
 	if err != nil {
-		return nil, err
+		return nil, classifyLookupError(ctx, err, "credential not found")
 	}
 	return credentialFromProto(resp), nil
 }
@@ -288,5 +267,5 @@ func (c *Client) PatchCredential(ctx context.Context, credentialID string, updat
 		}
 	}
 	_, err := c.user.PatchCredential(ctx, pbReq)
-	return err
+	return classifyRPCError(ctx, err)
 }

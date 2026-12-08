@@ -2,6 +2,7 @@ package authenticate
 
 import (
 	"context"
+	"fmt"
 
 	autherrors "github.com/heliantheons/aegis/errors"
 	"github.com/heliantheons/aegis/internal/authenticator"
@@ -70,7 +71,7 @@ func (a *VChanAuthenticator) Authenticate(ctx context.Context, flow *types.AuthF
 
 	success, err := a.provider.Verify(ctx, proof, strategy, helpers.RemoteIPFrom(ctx))
 	if err != nil {
-		return false, autherrors.NewServerErrorf("vchan verification failed: %v", err)
+		return false, fmt.Errorf("vchan verification: %w", err)
 	}
 	if !success {
 		return false, autherrors.NewInvalidRequest("vchan verification failed")

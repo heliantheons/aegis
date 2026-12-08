@@ -2,7 +2,6 @@ package hermes
 
 import (
 	"context"
-	"fmt"
 
 	hermesv1 "github.com/heliantheons/aegis/internal/rpc/hermes/v1"
 )
@@ -13,7 +12,7 @@ func (c *Client) GetKeys(ctx context.Context, ownerType, ownerID string) ([][]by
 		OwnerId:   ownerID,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("获取密钥失败: %w", err)
+		return nil, classifyLookupError(ctx, err, "keys not found")
 	}
 	return resp.Keys, nil
 }
@@ -24,7 +23,7 @@ func (c *Client) GetIDPKey(ctx context.Context, appID, idpType string) (tAppID, 
 		IdpType: idpType,
 	})
 	if err != nil {
-		return "", "", fmt.Errorf("解析 IDP 密钥失败: %w", err)
+		return "", "", classifyLookupError(ctx, err, "idp key not found")
 	}
 	return resp.TAppId, resp.TSecret, nil
 }

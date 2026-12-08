@@ -14,6 +14,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	aegisservice "github.com/heliantheons/aegis-go/service"
 	"github.com/heliantheons/aegis-go/utilities/issuer"
@@ -69,7 +71,7 @@ func (s *clientCredsHermesConn) Invoke(_ context.Context, method string, args, r
 			return fmt.Errorf("unexpected reply %T", reply)
 		}
 		if req.ServiceId != "keryx" && req.ServiceId != "chaos" {
-			return fmt.Errorf("unknown service %q", req.ServiceId)
+			return status.Errorf(codes.NotFound, "unknown service %q", req.ServiceId)
 		}
 		svc.ServiceId = req.ServiceId
 		svc.DomainId = "platform"

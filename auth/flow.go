@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/heliantheons/aegis/internal/token"
 	"github.com/heliantheons/aegis/internal/types"
 	"github.com/heliantheons/aegis/models"
+	"github.com/heliantheons/common/errs"
 	"github.com/heliantheons/common/logger"
 )
 
@@ -30,20 +32,23 @@ func (h *Handler) prepareAuthorization(ctx context.Context, req *types.AuthReque
 	}
 	app, err := h.provisionSvc.GetApplication(ctx, req.ClientID)
 	if err != nil {
-		return nil, autherrors.NewClientNotFoundf("application not found: %s", req.ClientID)
+		if errs.IsKind(err, errs.KindNotFound) {
+			return nil, autherrors.NewClientNotFoundf("application not found: %s", req.ClientID)
+		}
+		return nil, err
 	}
 	if !validAuthorizationRedirect(app, req.RedirectURI) {
 		return nil, autherrors.NewInvalidRequest("invalid redirect_uri")
 	}
 	flow := types.NewAuthFlow(req, time.Duration(config.GetCookieMaxAge())*time.Second, config.GetAuthFlowMaxLifetime())
 	flow.Application = app
-	services, authErr := h.validateAudiences(ctx, req.ClientID, audiences)
-	if authErr != nil {
-		return nil, authErr
+	services, err := h.validateAudiences(ctx, req.ClientID, audiences)
+	if err != nil {
+		return nil, err
 	}
 	idpConfigs, err := h.provisionSvc.ListApplicationIDPConfigs(ctx, req.ClientID)
 	if err != nil {
-		return nil, autherrors.NewServerError("query idp configs failed")
+		return nil, fmt.Errorf("query idp configs: %w", err)
 	}
 	if len(idpConfigs) == 0 {
 		return nil, autherrors.NewNoConnectionAvailable("")
@@ -109,9 +114,9 @@ func (h *Handler) loadFlow(ctx context.Context, flowID string) (*types.AuthFlow,
 	return flow, nil
 }
 
-func flowAuthError(flow *types.AuthFlow) *autherrors.AuthError {
+func flowAuthError(flow *types.AuthFlow) error {
 	if flow.Error == nil {
-		return autherrors.NewServerError("unknown error")
+		return errs.Internal(errors.New("unknown flow error"))
 	}
 	return &autherrors.AuthError{
 		HTTPStatus: flow.Error.HTTPStatus, Code: flow.Error.Code,
@@ -149,22 +154,22 @@ func (h *Handler) initiateIDP(ctx context.Context, flow *types.AuthFlow, req *ID
 	if idp.IsOAuthRedirectConnection(req.Connection) {
 		initiation.Transaction, err = idp.NewOAuthTransaction(flow.ID, req.Connection, config.GetIDPRedirectURI(req.Connection))
 		if err != nil {
-			return nil, "", autherrors.NewServerError("oauth transaction initialization failed")
+			return nil, "", fmt.Errorf("oauth transaction initialization: %w", err)
 		}
 	}
 	resp, err := initiator.Initiate(ctx, initiation, req.Strategy)
 	if err != nil {
-		return nil, "", autherrors.NewServerErrorf("idp initiate failed: %v", err)
+		return nil, "", fmt.Errorf("idp initiate: %w", err)
 	}
 	if idp.IsOAuthRedirectConnection(req.Connection) {
 		if resp.URL == "" {
-			return nil, "", autherrors.NewServerError("oauth authorization URL is empty")
+			return nil, "", errs.Internal(errors.New("oauth authorization URL is empty"))
 		}
 		if err := validateOAuthAuthorizationURL(flow.Connection, resp.URL, initiation.Transaction); err != nil {
-			return nil, "", autherrors.NewServerError("oauth authorization URL is invalid")
+			return nil, "", fmt.Errorf("oauth authorization URL is invalid: %w", err)
 		}
 		if err := h.authenticateSvc.SaveOAuthTransaction(ctx, initiation.Transaction, config.GetOAuthStateExpiresIn()); err != nil {
-			return nil, "", autherrors.NewServerError("save oauth transaction failed")
+			return nil, "", fmt.Errorf("save oauth transaction: %w", err)
 		}
 		return nil, resp.URL, nil
 	}
@@ -177,7 +182,7 @@ func (h *Handler) initiateIDP(ctx context.Context, flow *types.AuthFlow, req *ID
 func (h *Handler) linkIdentifiedUser(ctx context.Context, flow *types.AuthFlow) error {
 	identity := flow.GetIdentity(flow.Connection)
 	if identity == nil {
-		return autherrors.NewServerError("identity not found in flow")
+		return errs.Internal(errors.New("identity not found in flow"))
 	}
 	now := time.Now()
 	linked := &models.UserIdentity{
@@ -185,11 +190,11 @@ func (h *Handler) linkIdentifiedUser(ctx context.Context, flow *types.AuthFlow) 
 		UID: flow.User.OpenID, RawData: identity.RawData, CreatedAt: now, UpdatedAt: now,
 	}
 	if err := h.userSvc.LinkIdentity(ctx, linked); err != nil {
-		return autherrors.NewServerError("identity linking failed")
+		return fmt.Errorf("identity linking: %w", err)
 	}
 	identities, err := h.userSvc.ListIdentitiesByIdentity(ctx, linked)
 	if err != nil {
-		return autherrors.NewServerError("failed to load identities")
+		return fmt.Errorf("load identities: %w", err)
 	}
 	flow.Identities = identities
 	flow.SetAuthenticated(flow.User)
@@ -203,7 +208,7 @@ func (h *Handler) respondAuthorize(c *gin.Context, flow *types.AuthFlow) {
 		actionRedirect(c, config.GetEndpointLogin())
 	case types.FlowStateCompleted:
 		if flow.AuthCode == nil {
-			h.respondAuthorizeError(c, autherrors.NewServerError("completed authentication has no authorization code"))
+			h.respondAuthorizeError(c, errs.Internal(errors.New("completed authentication has no authorization code")))
 			return
 		}
 		if len(flow.SSO) > 0 {
@@ -211,12 +216,12 @@ func (h *Handler) respondAuthorize(c *gin.Context, flow *types.AuthFlow) {
 		}
 		actionRedirect(c, buildAuthCodeRedirectURL(flow.Request.RedirectURI, flow.AuthCode))
 	default:
-		h.respondAuthorizeError(c, autherrors.NewServerError("authentication flow has no response outcome"))
+		h.respondAuthorizeError(c, errs.Internal(errors.New("authentication flow has no response outcome")))
 	}
 }
 
 func (h *Handler) respondAuthorizeError(c *gin.Context, err error) {
-	authErr := autherrors.ToAuthError(err)
+	authErr := autherrors.Resolve(c, err)
 	c.JSON(authErr.HTTPStatus, gin.H{"error": authErr.Code, "error_description": authErr.Description})
 }
 
@@ -228,7 +233,7 @@ func (h *Handler) respondFlow(c *gin.Context, flow *types.AuthFlow, browser bool
 		h.respondPendingFlow(c, flow, browser)
 	case types.FlowStateCompleted:
 		if flow.AuthCode == nil {
-			h.errorResponse(c, autherrors.NewServerError("completed authentication has no authorization code"))
+			h.errorResponse(c, errs.Internal(errors.New("completed authentication has no authorization code")))
 			return
 		}
 		h.issueSSOCookie(c, c.Request.Context(), flow)
@@ -240,7 +245,7 @@ func (h *Handler) respondFlow(c *gin.Context, flow *types.AuthFlow, browser bool
 			actionRedirect(c, location)
 		}
 	default:
-		h.errorResponse(c, autherrors.NewServerError("authentication flow has no response outcome"))
+		h.errorResponse(c, errs.Internal(errors.New("authentication flow has no response outcome")))
 	}
 }
 
@@ -265,9 +270,8 @@ func (h *Handler) respondPendingFlow(c *gin.Context, flow *types.AuthFlow, brows
 }
 
 func (h *Handler) respondFlowError(c *gin.Context, flow *types.AuthFlow, err error) {
-	authErr := autherrors.ToAuthError(err)
-	if flow != nil && flow.Failed() && (authErr.Code == autherrors.CodeFlowNotFound || authErr.Code == autherrors.CodeFlowExpired) {
+	if flow != nil && flow.Failed() && (autherrors.Is(err, autherrors.CodeFlowNotFound) || autherrors.Is(err, autherrors.CodeFlowExpired)) {
 		clearAuthSessionCookie(c)
 	}
-	h.errorResponse(c, authErr)
+	h.errorResponse(c, err)
 }
