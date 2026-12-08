@@ -114,7 +114,7 @@ timeout = "5s"
 # 由 scripts/initialize-hermes.py 生成。
 master-key = ""
 ttl = "168h"
-cookie-name = "aegis-sso"
+cookie-name = "sso-token"
 
 [iris]
 audience = "iris"

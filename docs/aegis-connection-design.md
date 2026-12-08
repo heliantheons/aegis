@@ -252,7 +252,7 @@ LoginRequest:
     redirect_uri, PKCE)
    =========================>
                               创建 AuthFlow
-                              设置 Cookie (aegis-session)
+                              设置 Cookie (auth-session)
                               300 + Location 重定向到登录页
                               ===============================>
 

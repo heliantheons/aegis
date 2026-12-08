@@ -182,7 +182,7 @@ func (h *Handler) GetContext(c *gin.Context) {
 		logger.Errorf("[Handler] GetContext 保存续期 Flow 失败 - FlowID: %s, Error: %v", flowID, err)
 	}
 
-	// 为 aegis-session cookie 续期
+	// 为 auth-session cookie 续期
 	setAuthSessionCookie(c, flowID)
 
 	c.JSON(http.StatusOK, buildAuthContext(flow))

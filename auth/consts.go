@@ -10,5 +10,5 @@ const (
 	QueryClientID = "client_id" // Client ID 查询参数
 
 	// Cookie
-	AuthSessionCookie = "aegis-session" // Auth 会话 Cookie 名称
+	AuthSessionCookie = "auth-session" // Auth 会话 Cookie 名称
 )
