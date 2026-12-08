@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/ecdh"
+	"crypto/hpke"
 	"fmt"
 	"time"
 
@@ -304,7 +306,7 @@ func initEventPublisher(pool *async.Pool, tokenIssuer tokenIssuer) (events.Publi
 	}
 	sealers := make(map[string]cryptoutil.Sealer)
 	for chType, spec := range config.GetEventingSealKeys() {
-		sealer, sealErr := cryptoutil.NewX25519SealerFromSpec(spec)
+		sealer, sealErr := cryptoutil.NewHPKESealerFromSpec(hpke.DHKEM(ecdh.X25519()), spec)
 		if sealErr != nil {
 			return nil, fmt.Errorf("初始化 %s 事件密封公钥失败: %w", chType, sealErr)
 		}
