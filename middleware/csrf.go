@@ -37,35 +37,35 @@ func trustedCookieRequest(c *gin.Context, trusted []string) bool {
 	if len(trusted) == 0 {
 		return false
 	}
-	if origin := c.GetHeader("Origin"); origin != "" {
+	if origin := c.GetHeader(headerOrigin); origin != "" {
 		return containsOrigin(trusted, origin)
 	}
-	fetchSite := c.GetHeader("Sec-Fetch-Site")
-	if fetchSite == "cross-site" {
+	fetchSite := c.GetHeader(headerSecFetchSite)
+	if fetchSite == fetchSiteCrossSite {
 		return false
 	}
-	if fetchSite == "same-origin" {
+	if fetchSite == fetchSiteSameOrigin {
 		return true
 	}
 	if isNonBrowserJSONRequest(c, fetchSite) {
 		return true
 	}
-	if referer, err := url.Parse(c.GetHeader("Referer")); err == nil && referer != nil && referer.User == nil {
+	if referer, err := url.Parse(c.GetHeader(headerReferer)); err == nil && referer != nil && referer.User == nil {
 		return containsOrigin(trusted, referer.Scheme+"://"+referer.Host)
 	}
 	return false
 }
 
 func isNonBrowserJSONRequest(c *gin.Context, fetchSite string) bool {
-	if fetchSite != "" || c.GetHeader("Sec-Fetch-Mode") != "" || c.GetHeader("Sec-Fetch-Dest") != "" {
+	if fetchSite != "" || c.GetHeader(headerSecFetchMode) != "" || c.GetHeader(headerSecFetchDest) != "" {
 		return false
 	}
-	raw := c.GetHeader("Content-Type")
+	raw := c.GetHeader(headerContentType)
 	if raw == "" {
 		return false
 	}
 	mediaType, _, err := mime.ParseMediaType(raw)
-	return err == nil && mediaType == "application/json"
+	return err == nil && mediaType == mediaTypeJSON
 }
 
 func containsOrigin(origins []string, origin string) bool {
