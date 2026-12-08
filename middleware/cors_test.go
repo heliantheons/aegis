@@ -204,6 +204,55 @@ func TestProtectCookieRequestsSourceEvidence(t *testing.T) {
 	}
 }
 
+func TestProtectCookieRequestsNonBrowserJSON(t *testing.T) {
+	const trusted = "https://login.example"
+	for _, tt := range []struct {
+		name, method, contentType, origin, fetchSite, fetchMode, fetchDest, referer string
+		allowed                                                                     bool
+	}{
+		{"plain json without browser headers", http.MethodPost, "application/json", "", "", "", "", "", true},
+		{"json with charset", http.MethodPost, "application/json; charset=utf-8", "", "", "", "", "", true},
+		{"wechat miniprogram referer json", http.MethodPost, "application/json", "", "", "", "", "https://servicewechat.com/wx123/devtools/page-frame.html", true},
+		{"douyin miniprogram referer json", http.MethodPost, "application/json", "", "", "", "", "https://tmaservice.developer.toutiao.com/?appid=tt123&version=1.0.0", true},
+		{"alipay miniprogram referer json", http.MethodPost, "application/json", "", "", "", "", "https://2021000.hybrid.alipay-eco.com/index.html", true},
+		{"form urlencoded without evidence rejected", http.MethodPost, "application/x-www-form-urlencoded", "", "", "", "", "", false},
+		{"text plain without evidence rejected", http.MethodPost, "text/plain", "", "", "", "", "", false},
+		{"multipart without evidence rejected", http.MethodPost, "multipart/form-data; boundary=x", "", "", "", "", "", false},
+		{"malformed content type rejected", http.MethodPost, "application/json, text/plain", "", "", "", "", "", false},
+		{"untrusted origin json still rejected", http.MethodPost, "application/json", "https://evil.example", "", "", "", "", false},
+		{"same-site fetch metadata json still rejected", http.MethodPost, "application/json", "", "same-site", "", "", "", false},
+		{"cross-site fetch metadata json still rejected", http.MethodPost, "application/json", "", "cross-site", "", "", "", false},
+		{"fetch mode json still rejected", http.MethodPost, "application/json", "", "", "no-cors", "", "", false},
+		{"fetch dest json still rejected", http.MethodPost, "application/json", "", "", "", "empty", "", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			reached := false
+			router := gin.New()
+			router.Handle(tt.method, "/session", ProtectCookieRequests([]string{trusted}), func(c *gin.Context) {
+				reached = true
+				c.Status(http.StatusAccepted)
+			})
+			request := httptest.NewRequestWithContext(t.Context(), tt.method, "/session", nil)
+			request.Body = unreadCORSBody{t: t}
+			request.Header.Set("Content-Type", tt.contentType)
+			request.Header.Set("Origin", tt.origin)
+			request.Header.Set("Sec-Fetch-Site", tt.fetchSite)
+			request.Header.Set("Sec-Fetch-Mode", tt.fetchMode)
+			request.Header.Set("Sec-Fetch-Dest", tt.fetchDest)
+			request.Header.Set("Referer", tt.referer)
+			recorder := httptest.NewRecorder()
+			router.ServeHTTP(recorder, request)
+			wantStatus := http.StatusForbidden
+			if tt.allowed {
+				wantStatus = http.StatusAccepted
+			}
+			if recorder.Code != wantStatus || reached != tt.allowed {
+				t.Fatalf("response = %d, reached = %v; want %d, %v", recorder.Code, reached, wantStatus, tt.allowed)
+			}
+		})
+	}
+}
+
 func TestPreflightLeavesActualResponsesUntouched(t *testing.T) {
 	for _, method := range []string{http.MethodPost, http.MethodOptions} {
 		router := gin.New()
