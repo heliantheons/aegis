@@ -94,8 +94,9 @@ type Challenge struct {
 	IP          string            `json:"ip,omitempty"`       // 客户端 IP（用于 IP 维度限流）
 	CreatedAt   time.Time         `json:"created_at"`
 	ExpiresAt   time.Time         `json:"expires_at"`
-	RetryAfter  int               `json:"-"` // 限流冷却秒数（仅运行时使用，不持久化）
-	Data        map[string]any    `json:"data,omitempty"`
+	RetryAfter    int            `json:"-"` // 限流冷却秒数（仅运行时使用，不持久化）
+	DeliveryData  map[string]any `json:"-"` // 运行时待密封的渠道投递载荷（如 OTP 明文），不落 Redis，发布事件后即清理
+	Data          map[string]any `json:"data,omitempty"`
 }
 
 // NewChallenge 创建新的 Challenge（三层模型）

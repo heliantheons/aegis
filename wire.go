@@ -37,6 +37,7 @@ import (
 	"github.com/heliantheons/aegis/rpc/hermes"
 	"github.com/heliantheons/common/accessctl"
 	"github.com/heliantheons/common/async"
+	cryptoutil "github.com/heliantheons/common/crypto"
 	commoneventing "github.com/heliantheons/common/eventing"
 	"github.com/heliantheons/common/logger"
 	"github.com/heliantheons/common/mail"
@@ -58,12 +59,10 @@ func initializeAegis(hermesClient *hermes.Client, cacheManager *cache.Manager) (
 	tokenSvc := token.NewService(cacheManager, domainSign, domainVerify, serviceKey, appVerify)
 	logger.Info("[Auth] Token Service 初始化完成")
 
-	emailSender, err := initMailSender(tokenSvc)
+	emailSender, err := initMailSender()
 	if err != nil {
 		return nil, err
 	}
-	logger.Info("[Auth] 邮件发送器初始化完成")
-
 	webauthnSvc, captchaVerifier, err := initProviders(cacheManager, hermesClient)
 	if err != nil {
 		return nil, err
@@ -245,22 +244,12 @@ func initCaptchaVerifier() (captcha.Verifier, error) {
 	return captcha.NewTurnstileVerifier(siteKey, secretKey), nil
 }
 
-// initMailSender 初始化邮件发送器（优先使用 Chaos 异步发信，未配置时回退到直接 SMTP）
-func initMailSender(tokenIssuer internalmail.TokenIssuer) (factor.EmailSender, error) {
-	if config.IsChaosMailEnabled() {
-		chaosCfg := config.GetChaosMailConfig()
-		sender, err := internalmail.NewChaosSender(internalmail.ChaosSenderConfig{
-			Endpoint:    chaosCfg.Endpoint,
-			Audience:    chaosCfg.Audience,
-			ClientID:    chaosCfg.ClientID,
-			Timeout:     chaosCfg.Timeout,
-			TokenIssuer: tokenIssuer,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("创建 Chaos 邮件发送器失败: %w", err)
-		}
-		logger.Infof("[Auth] Chaos 异步邮件发送器初始化完成: %s (audience=%s)", chaosCfg.Endpoint, chaosCfg.Audience)
-		return sender, nil
+// initMailSender 初始化直接 SMTP 邮件发送器。
+// 当启用 eventing（配置了 [eventing] endpoint）时返回 nil，验证码投递由 Challenge 领域事件驱动完成。
+func initMailSender() (factor.EmailSender, error) {
+	if config.GetEventingConfig().Enabled() {
+		logger.Info("[Auth] 已启用事件驱动验证码投递，跳过本地 SMTP 发送器初始化")
+		return nil, nil
 	}
 
 	cfg := config.GetMailConfig()
@@ -284,10 +273,14 @@ func initMailSender(tokenIssuer internalmail.TokenIssuer) (factor.EmailSender, e
 }
 
 // initEventPublisher 初始化领域事件发布器（未配置 eventing.endpoint 时使用空实现）
-func initEventPublisher(pool *async.Pool, tokenIssuer internalmail.TokenIssuer) (events.Publisher, error) {
+func initEventPublisher(pool *async.Pool, tokenIssuer tokenIssuer) (events.Publisher, error) {
 	cfg := config.GetEventingConfig()
 	audience := config.GetEventingAudience()
 	clientID := config.GetEventingClientID()
+	source := clientID
+	if cfg.Source != "" {
+		source = cfg.Source
+	}
 	opts := []commoneventing.Option{
 		commoneventing.WithPool(pool),
 		commoneventing.WithErrorHandler(func(ev commoneventing.Event, pubErr error) {
@@ -305,14 +298,27 @@ func initEventPublisher(pool *async.Pool, tokenIssuer internalmail.TokenIssuer) 
 			return tokenIssuer.Issue(ctx, sat)
 		}))
 	}
-	bus, err := commoneventing.NewFromConfig(config.Cfg(), events.DefaultSource, opts...)
+	bus, err := commoneventing.NewFromConfig(config.Cfg(), source, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("创建领域事件发布器失败: %w", err)
 	}
-	if cfg.Enabled() {
-		logger.Infof("[Auth] 领域事件发布器初始化完成: %s (source=%s audience=%s client_id=%s)", cfg.Endpoint, cfg.Source, audience, clientID)
+	sealers := make(map[string]cryptoutil.Sealer)
+	for chType, spec := range config.GetEventingSealKeys() {
+		sealer, sealErr := cryptoutil.NewX25519SealerFromSpec(spec)
+		if sealErr != nil {
+			return nil, fmt.Errorf("初始化 %s 事件密封公钥失败: %w", chType, sealErr)
+		}
+		sealers[chType] = sealer
 	}
-	return events.NewChallengePublisher(bus), nil
+	if cfg.Enabled() {
+		logger.Infof("[Auth] 领域事件发布器初始化完成: %s (source=%s audience=%s client_id=%s sealers=%d)", cfg.Endpoint, source, audience, clientID, len(sealers))
+	}
+	return events.NewChallengePublisher(bus, source, sealers), nil
+}
+
+type tokenIssuer interface {
+	GetIssuer() string
+	Issue(ctx context.Context, t tokendef.Token) (string, error)
 }
 
 func verifyOptionalDependency(ctx context.Context, name string, verify func(context.Context) error) bool {

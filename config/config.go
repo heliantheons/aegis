@@ -9,6 +9,7 @@ import (
 	"time"
 
 	baseconfig "github.com/heliantheons/common/config"
+	cryptoutil "github.com/heliantheons/common/crypto"
 	commoneventing "github.com/heliantheons/common/eventing"
 )
 
@@ -55,7 +56,7 @@ func Validate() error {
 		"vchan.captcha.turnstile.secret", "mfa.webauthn.rp-id",
 		"sso.master-key", "iris.audience", "iris.secret-key",
 	}
-	if !IsChaosMailEnabled() {
+	if !GetEventingConfig().Enabled() {
 		requiredKeys = append(requiredKeys, "mail.host", "mail.port", "mail.username", "mail.password")
 	}
 	for _, key := range requiredKeys {
@@ -84,9 +85,6 @@ func Validate() error {
 		errs = append(errs, err)
 	}
 	if err := validateOIDCIssuer(); err != nil {
-		errs = append(errs, err)
-	}
-	if err := validateChaosMailConfig(); err != nil {
 		errs = append(errs, err)
 	}
 	if err := validateEventingConfig(); err != nil {
@@ -647,55 +645,11 @@ type MailConfig struct {
 	Password string
 }
 
-// ChaosMailConfig Chaos 异步发信配置（配置 endpoint 后优先走 Chaos POST /api/mail）
-type ChaosMailConfig struct {
-	Endpoint string
-	Audience string
-	ClientID string
-	Timeout  time.Duration
-}
-
-// GetChaosMailConfig 获取 Chaos 异步发信配置
-func GetChaosMailConfig() *ChaosMailConfig {
-	c := Cfg()
-	audience := strings.TrimSpace(c.GetString("mail.chaos.audience"))
-	if audience == "" {
-		audience = "chaos"
-	}
-	clientID := strings.TrimSpace(c.GetString("mail.chaos.client-id"))
-	if clientID == "" {
-		clientID = "chaos"
-	}
-	timeout := c.GetDuration("mail.chaos.timeout")
-	if timeout <= 0 {
-		timeout = 5 * time.Second
-	}
-	return &ChaosMailConfig{
-		Endpoint: strings.TrimRight(strings.TrimSpace(c.GetString("mail.chaos.endpoint")), "/"),
-		Audience: audience,
-		ClientID: clientID,
-		Timeout:  timeout,
-	}
-}
-
-// IsChaosMailEnabled 是否启用 Chaos 异步发信
-func IsChaosMailEnabled() bool {
-	return GetChaosMailConfig().Endpoint != ""
-}
-
-func validateChaosMailConfig() error {
-	cfg := GetChaosMailConfig()
-	if cfg.Endpoint == "" {
-		return nil
-	}
-	return validateHTTPURL("mail.chaos.endpoint", cfg.Endpoint)
-}
-
 // ==================== Eventing 配置 ====================
 
 // Eventing 默认配置
 const (
-	DefaultEventingSource   = "urn:heliantheon:aegis:challenge"
+	DefaultEventingSource   = "aegis"
 	DefaultEventingAudience = "keryx"
 	DefaultEventingClientID = "aegis"
 )
@@ -721,8 +675,42 @@ func GetEventingClientID() string {
 	return DefaultEventingClientID
 }
 
+// GetEventingSealKeys 获取按 channel_type 配置的接收方 X25519 密封公钥（格式 kid:base64url_pub）。
+// 支持在 config.toml 中配置 [eventing.seal-keys]（例如 "email-code" = "mail-2026-01:..."），
+// 以及环境变量覆盖 AEGIS_EVENTING_EMAIL_CODE_SEAL_KEY。
+func GetEventingSealKeys() map[string]string {
+	result := make(map[string]string)
+	for k, v := range Cfg().GetStringMapString("eventing.seal-keys") {
+		key := strings.ToLower(strings.TrimSpace(k))
+		val := strings.TrimSpace(v)
+		if key != "" && val != "" {
+			result[key] = val
+		}
+	}
+	if envEmailKey := strings.TrimSpace(Cfg().GetString("eventing.email-code-seal-key")); envEmailKey != "" {
+		result["email-code"] = envEmailKey
+	}
+	return result
+}
+
 func validateEventingConfig() error {
-	return GetEventingConfig().Validate()
+	cfg := GetEventingConfig()
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
+	if !cfg.Enabled() {
+		return nil
+	}
+	sealKeys := GetEventingSealKeys()
+	if _, ok := sealKeys["email-code"]; !ok {
+		return errors.New("启用 eventing 时必须配置 email-code 密封公钥（eventing.seal-keys.email-code 或 AEGIS_EVENTING_EMAIL_CODE_SEAL_KEY）")
+	}
+	for chType, spec := range sealKeys {
+		if _, err := cryptoutil.NewX25519SealerFromSpec(spec); err != nil {
+			return fmt.Errorf("eventing.seal-keys.%s 配置无效: %w", chType, err)
+		}
+	}
+	return nil
 }
 
 func validateHTTPURL(key, raw string) error {

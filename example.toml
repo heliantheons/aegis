@@ -98,21 +98,18 @@ use-ssl = true
 username = ""
 password = ""
 
-[mail.chaos]
-# 推荐：委托 Chaos POST /api/mail 异步投递验证码邮件（设置 endpoint 后无需配置 SMTP 凭据）。
-# 环境变量：AEGIS_MAIL_CHAOS_ENDPOINT
-endpoint = ""
-audience = "chaos"
-client-id = "chaos"
-timeout = "5s"
-
 [eventing]
-# 可选：事件总线入口地址，用于异步发布 Challenge 领域事件（供审计/风控订阅）。
-# 环境变量：AEGIS_EVENTING_ENDPOINT
+# 推荐：配置 Keryx 事件网关入口（POST /events）与通道密封公钥，通过 Challenge 领域事件驱动异步投递与审计。
+# 环境变量：AEGIS_EVENTING_ENDPOINT / AEGIS_EVENTING_EMAIL_CODE_SEAL_KEY
 endpoint = ""
-source = "urn:heliantheon:aegis:challenge"
+source = "aegis"
+audience = "keryx"
+client-id = "aegis"
 timeout = "5s"
 
+[eventing.seal-keys]
+# 接收方 X25519 密封公钥（格式 kid:base64url_pub），用于密封对应渠道的敏感投递数据（如 OTP）
+# email-code = "mail-2026-01:..."
 [sso]
 # 由 scripts/initialize-hermes.py 生成。
 master-key = ""

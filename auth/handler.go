@@ -1180,10 +1180,16 @@ func (h *Handler) initiateChallenge(ctx context.Context, ch *types.Challenge) er
 	if err := h.challengeSvc.Initiate(ctx, ch); err != nil {
 		return err
 	}
+	defer func() {
+		ch.DeliveryData = nil
+	}()
 	if err := h.challengeSvc.Save(ctx, ch); err != nil {
 		return err
 	}
-	h.eventPublisher().PublishChallengeInitiated(ctx, ch, ch.IP)
+	if err := h.eventPublisher().PublishChallengeInitiated(ctx, ch, ch.IP); err != nil {
+		logger.Errorf("[Challenge] 发布发起事件失败: id=%s channel_type=%s err=%v", ch.ID, ch.ChannelType, err)
+		return autherrors.NewServerError("failed to dispatch verification challenge")
+	}
 	return nil
 }
 
