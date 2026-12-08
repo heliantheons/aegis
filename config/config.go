@@ -713,20 +713,6 @@ func validateEventingConfig() error {
 	return nil
 }
 
-func validateHTTPURL(key, raw string) error {
-	u, err := url.Parse(raw)
-	if err != nil {
-		return fmt.Errorf("%s 格式无效: %w", key, err)
-	}
-	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return fmt.Errorf("%s 必须是有效的 http/https URL", key)
-	}
-	if u.User != nil || u.Fragment != "" {
-		return fmt.Errorf("%s 不允许包含用户信息或 fragment", key)
-	}
-	return nil
-}
-
 // mailProviderDefaults 邮件服务商默认配置
 type mailProviderDefaults struct {
 	host   string

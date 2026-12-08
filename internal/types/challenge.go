@@ -83,20 +83,20 @@ func (r ChallengeRequired) Contains(reqType string) bool {
 // Challenge 额外身份验证步骤的临时会话状态（三层模型）
 // 验证通过后签发 ChallengeToken，此记录即可删除
 type Challenge struct {
-	ID          string            `json:"id"`
-	ClientID    string            `json:"client_id"`          // 发起验证的应用 ID
-	Audience    string            `json:"audience"`           // 目标服务 ID
-	Type        string            `json:"type,omitempty"`     // 业务场景（login / forget_password / bind_phone，验证类必填，交换类为空）
-	ChannelType ChannelType       `json:"channel_type"`       // 验证方式（email-code / totp / sms-code / webauthn / captcha / wxmp ...）
-	Channel     string            `json:"channel,omitempty"`  // 验证目标（邮箱 / 手机号 / user_id / wx_code ...）
-	Required    ChallengeRequired `json:"required,omitempty"` // 前置条件（如 captcha）
-	Limits      map[string]int    `json:"limits,omitempty"`   // 限流配置（从 ServiceChallengeSetting 复制）
-	IP          string            `json:"ip,omitempty"`       // 客户端 IP（用于 IP 维度限流）
-	CreatedAt   time.Time         `json:"created_at"`
-	ExpiresAt   time.Time         `json:"expires_at"`
-	RetryAfter    int            `json:"-"` // 限流冷却秒数（仅运行时使用，不持久化）
-	DeliveryData  map[string]any `json:"-"` // 运行时待密封的渠道投递载荷（如 OTP 明文），不落 Redis，发布事件后即清理
-	Data          map[string]any `json:"data,omitempty"`
+	ID           string            `json:"id"`
+	ClientID     string            `json:"client_id"`          // 发起验证的应用 ID
+	Audience     string            `json:"audience"`           // 目标服务 ID
+	Type         string            `json:"type,omitempty"`     // 业务场景（login / forget_password / bind_phone，验证类必填，交换类为空）
+	ChannelType  ChannelType       `json:"channel_type"`       // 验证方式（email-code / totp / sms-code / webauthn / captcha / wxmp ...）
+	Channel      string            `json:"channel,omitempty"`  // 验证目标（邮箱 / 手机号 / user_id / wx_code ...）
+	Required     ChallengeRequired `json:"required,omitempty"` // 前置条件（如 captcha）
+	Limits       map[string]int    `json:"limits,omitempty"`   // 限流配置（从 ServiceChallengeSetting 复制）
+	IP           string            `json:"ip,omitempty"`       // 客户端 IP（用于 IP 维度限流）
+	CreatedAt    time.Time         `json:"created_at"`
+	ExpiresAt    time.Time         `json:"expires_at"`
+	RetryAfter   int               `json:"-"` // 限流冷却秒数（仅运行时使用，不持久化）
+	DeliveryData map[string]any    `json:"-"` // 运行时待密封的渠道投递载荷（如 OTP 明文），不落 Redis，发布事件后即清理
+	Data         map[string]any    `json:"data,omitempty"`
 }
 
 // NewChallenge 创建新的 Challenge（三层模型）
