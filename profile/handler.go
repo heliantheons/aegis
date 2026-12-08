@@ -51,7 +51,7 @@ func (h *Handler) GetProfile(c *gin.Context) {
 
 	user, err := h.hermes.GetUserByOpenID(c.Request.Context(), openid)
 	if err != nil {
-		h.writeProfileLookupError(c, err)
+		h.writeError(c, err)
 		return
 	}
 
@@ -392,33 +392,19 @@ func (h *Handler) DeleteMFA(c *gin.Context) {
 }
 
 func (h *Handler) writeError(c *gin.Context, err error) {
-	authErr := errors.ToAuthError(err)
-	c.JSON(authErr.HTTPStatus, authErr)
-}
-
-// writeProfileLookupError preserves the existing profile error envelope. An
-// upstream rejection other than NotFound does not imply a bad user request.
-func (h *Handler) writeProfileLookupError(c *gin.Context, err error) {
-	ctx := c.Request.Context()
-	kind := errs.KindOf(err)
-	if kind != errs.KindNotFound && kind != errs.KindUnavailable && kind != errs.KindDeadlineExceeded {
-		if kind != errs.KindCanceled || !stderrors.Is(ctx.Err(), context.Canceled) {
-			kind = errs.KindInternal
-		}
+	var authErr *errors.AuthError
+	if stderrors.As(err, &authErr) {
+		c.JSON(authErr.HTTPStatus, authErr)
+		return
 	}
-	failure := errs.Wrap(kind, "", err)
-	errs.Record(ctx, nil, failure)
-	if kind.IsServer() {
-		c.Errors = append(c.Errors, &gin.Error{Err: failure, Type: gin.ErrorTypePrivate})
+	e := errs.From(err)
+	errs.Record(c.Request.Context(), nil, e)
+	code := e.Kind.String()
+	if e.Kind.IsServer() {
+		c.Errors = append(c.Errors, &gin.Error{Err: e, Type: gin.ErrorTypePrivate})
+		code = errors.CodeServerError
 	}
-	switch kind {
-	case errs.KindNotFound:
-		h.writeError(c, errors.NewNotFound("user not found"))
-	case errs.KindCanceled:
-		h.writeError(c, errors.New(kind.HTTPStatus(), kind.String(), kind.DefaultMessage()))
-	default:
-		h.writeError(c, errors.New(kind.HTTPStatus(), errors.CodeServerError, kind.DefaultMessage()))
-	}
+	c.JSON(e.HTTPStatus(), errors.New(e.HTTPStatus(), code, e.PublicMessage()))
 }
 
 func (h *Handler) changePassword(ctx context.Context, openid, oldPassword, newPassword string) error {
@@ -447,7 +433,7 @@ func (h *Handler) beginWebAuthnRegistration(c *gin.Context, openID, credType str
 
 	user, err := h.hermes.GetUserByOpenID(ctx, openID)
 	if err != nil {
-		h.writeError(c, errors.NewNotFound("user not found"))
+		h.writeError(c, err)
 		return
 	}
 	resp, err := h.mfaSvc.CreateWebAuthnEnrollment(ctx, user)
