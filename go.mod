@@ -14,7 +14,7 @@ require (
 	github.com/heliantheons/aegis-go/guard v0.0.4
 	github.com/heliantheons/aegis-go/service v0.0.4
 	github.com/heliantheons/aegis-go/utilities v0.0.4
-	github.com/heliantheons/common v0.0.5
+	github.com/heliantheons/common v0.0.6
 	github.com/pquerna/otp v1.5.0
 	github.com/swaggo/files v1.0.1
 	github.com/swaggo/gin-swagger v1.6.0

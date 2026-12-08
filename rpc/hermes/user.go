@@ -2,6 +2,7 @@ package hermes
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -9,6 +10,7 @@ import (
 
 	hermesv1 "github.com/heliantheons/aegis/internal/rpc/hermes/v1"
 	"github.com/heliantheons/aegis/models"
+	"github.com/heliantheons/common/errs"
 )
 
 // ==================== User Query ====================
@@ -16,9 +18,13 @@ import (
 func (c *Client) GetUserByOpenID(ctx context.Context, openid string) (*models.UserWithDecrypted, error) {
 	resp, err := c.user.GetDecryptedUser(ctx, &hermesv1.OpenIDRequest{Openid: openid})
 	if err != nil {
-		return nil, err
+		return nil, errs.FromGRPC(err)
 	}
-	return decryptedUserFromProto(resp), nil
+	user := decryptedUserFromProto(resp)
+	if user == nil || user.OpenID != openid {
+		return nil, errs.Internal(errors.New("hermes GetDecryptedUser: missing or mismatched user"))
+	}
+	return user, nil
 }
 
 func (c *Client) GetUserByEmail(ctx context.Context, email string) (*models.UserWithDecrypted, error) {

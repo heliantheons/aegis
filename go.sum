@@ -108,8 +108,8 @@ github.com/heliantheons/aegis-go/service v0.0.4 h1:AgLqp9i9PFVw0VurFYr28plI+++fG
 github.com/heliantheons/aegis-go/service v0.0.4/go.mod h1:fURElPSQszC5BPx5L/FEmdNXnFCYvQ76oZyCQPAPvH8=
 github.com/heliantheons/aegis-go/utilities v0.0.4 h1:fY+G8L6X7ByM6X6W5R9WPRBAoCUkDfOdEU8YBJh6Il8=
 github.com/heliantheons/aegis-go/utilities v0.0.4/go.mod h1:8a5JROm/8c7u0HNNR6KMVaP1LPMwhkg6j8hXfltqfqY=
-github.com/heliantheons/common v0.0.5 h1:L6kB+9aGFGGWcYqnvPspVF2KRE7vow0lREqKDUut+1A=
-github.com/heliantheons/common v0.0.5/go.mod h1:PuOFsZFy2EB6hdbz7zu6mMncXU9h7YURGOEKuohwgTM=
+github.com/heliantheons/common v0.0.6 h1:LnoQL/tEBJtIid3eQDHxtNs09AXq2gN64f+4oR4WFWc=
+github.com/heliantheons/common v0.0.6/go.mod h1:PuOFsZFy2EB6hdbz7zu6mMncXU9h7YURGOEKuohwgTM=
 github.com/josharian/intern v1.0.0 h1:vlS4z54oSdjm0bgjRigI+G1HpF+tI+9rE5LLzOg8HmY=
 github.com/josharian/intern v1.0.0/go.mod h1:5DoeVV0s6jJacbCEi61lwdGj/aVlrQvzHFFd8Hwg//Y=
 github.com/json-iterator/go v1.1.12 h1:PV8peI4a0ysnczrg+LtxykD8LfKY9ML6u2jnxaEnrnM=

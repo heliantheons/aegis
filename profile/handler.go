@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	stderrors "errors"
 	"io"
+	"log/slog"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -17,18 +18,21 @@ import (
 	"github.com/heliantheons/aegis/internal/mfa"
 	"github.com/heliantheons/aegis/models"
 	"github.com/heliantheons/aegis/rpc/hermes"
+	"github.com/heliantheons/common/errs"
 	"github.com/heliantheons/common/patch"
 )
 
 type Handler struct {
 	hermes *hermes.Client
 	mfaSvc *mfa.Service
+	log    *slog.Logger
 }
 
-func NewHandler(hermesClient *hermes.Client, mfaSvc *mfa.Service) *Handler {
+func NewHandler(hermesClient *hermes.Client, mfaSvc *mfa.Service, log *slog.Logger) *Handler {
 	return &Handler{
 		hermes: hermesClient,
 		mfaSvc: mfaSvc,
+		log:    log,
 	}
 }
 
@@ -50,7 +54,7 @@ func (h *Handler) GetProfile(c *gin.Context) {
 
 	user, err := h.hermes.GetUserByOpenID(c.Request.Context(), openid)
 	if err != nil {
-		h.writeError(c, errors.NewNotFound("user not found"))
+		h.writeProfileLookupError(c, err)
 		return
 	}
 
@@ -393,6 +397,28 @@ func (h *Handler) DeleteMFA(c *gin.Context) {
 func (h *Handler) writeError(c *gin.Context, err error) {
 	authErr := errors.ToAuthError(err)
 	c.JSON(authErr.HTTPStatus, authErr)
+}
+
+// writeProfileLookupError preserves the existing profile error envelope. An
+// upstream rejection other than NotFound does not imply a bad user request.
+func (h *Handler) writeProfileLookupError(c *gin.Context, err error) {
+	ctx := c.Request.Context()
+	kind := errs.KindOf(err)
+	if kind != errs.KindNotFound && kind != errs.KindUnavailable && kind != errs.KindDeadlineExceeded {
+		if kind != errs.KindCanceled || !stderrors.Is(ctx.Err(), context.Canceled) {
+			kind = errs.KindInternal
+		}
+	}
+	failure := errs.Wrap(kind, "", err)
+	errs.Record(ctx, h.log, failure)
+	switch kind {
+	case errs.KindNotFound:
+		h.writeError(c, errors.NewNotFound("user not found"))
+	case errs.KindCanceled:
+		h.writeError(c, errors.New(kind.HTTPStatus(), kind.String(), kind.DefaultMessage()))
+	default:
+		h.writeError(c, errors.New(kind.HTTPStatus(), errors.CodeServerError, kind.DefaultMessage()))
+	}
 }
 
 func (h *Handler) changePassword(ctx context.Context, openid, oldPassword, newPassword string) error {

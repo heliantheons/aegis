@@ -446,6 +446,8 @@ d. 匹配成功 → ParseV4Public 验签
 
 未指定 audience 的标准登录请求使用 `oidc.default-audience`（默认 Iris）；仍执行现有应用服务关系校验。用户资料读取统一复用现有 `GET /api/profile`（Iris Bearer Token），不单独维护 `/userinfo` 端点。
 
+`GET /api/profile` 仅在 Hermes 确认当前用户不存在时返回 `404 not_found`。上游不可用返回 `503`，查询超时返回 `504`，其他系统错误返回 `500`，沿用原有的 `server_error` 响应格式且不暴露内部详情。此变更不影响 OAuth 端点。
+
 Discovery 中的 `authorization_endpoint` 指向与 issuer 同源的 Pallas 前端入口（`<endpoint>/authorize`）。`POST /api/authorize` 只读取请求 body（忽略 query）；参数绑定与静态基础校验（`redirect_uri` 语法、`response_type`、`S256`、`prompt`、`audience`/`audiences`）均在查询应用前完成，失败立即返回本地 HTTP 400 JSON、不查询应用。校验通过后按应用注册表精确匹配 `redirect_uri` 并校验授权范围；下一步统一通过 HTTP 300 + `Location` 交给前端执行，授权错误统一返回本地 JSON。
 
 授权参数复用 `AuthRequest` 的 form 标签进行绑定，`scope` 和 `prompt` 通过现有 `SpaceDelimited.UnmarshalText` 解析，`audiences` 通过 JSON 对象绑定；必填字段统一由 Gin 的 `binding` 标签校验，不在 handler 重复检查。URL-encoded form 绑定阶段检查参数唯一性与非空 `audiences`，请求体与 query 的参数来源保持隔离。授权结果固定通过回调 URL 的 query 返回，不提供响应模式选择。
