@@ -2,6 +2,7 @@ package hermes
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -9,6 +10,7 @@ import (
 
 	hermesv1 "github.com/heliantheons/aegis/internal/rpc/hermes/v1"
 	"github.com/heliantheons/aegis/models"
+	"github.com/heliantheons/common/errs"
 )
 
 // ==================== User Query ====================
@@ -16,9 +18,33 @@ import (
 func (c *Client) GetUserByOpenID(ctx context.Context, openid string) (*models.UserWithDecrypted, error) {
 	resp, err := c.user.GetDecryptedUser(ctx, &hermesv1.OpenIDRequest{Openid: openid})
 	if err != nil {
-		return nil, err
+		return nil, classifyUserLookupError(ctx, err)
 	}
-	return decryptedUserFromProto(resp), nil
+	user := decryptedUserFromProto(resp)
+	if user == nil || user.OpenID != openid {
+		return nil, errs.Internal(errors.New("hermes GetDecryptedUser: missing or mismatched user"))
+	}
+	return user, nil
+}
+
+// classifyUserLookupError maps a Hermes user-lookup RPC error into a caller-safe
+// platform Kind. Upstream rejections other than NotFound (such as service auth
+// failures or upstream-side cancellations) are internal system failures.
+func classifyUserLookupError(ctx context.Context, err error) error {
+	rpcErr := errs.FromGRPC(err)
+	switch errs.KindOf(rpcErr) {
+	case errs.KindNotFound:
+		return errs.Wrap(errs.KindNotFound, "user not found", rpcErr)
+	case errs.KindUnavailable, errs.KindDeadlineExceeded:
+		return rpcErr
+	case errs.KindCanceled:
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return rpcErr
+		}
+		return errs.Internal(rpcErr)
+	default:
+		return errs.Internal(rpcErr)
+	}
 }
 
 func (c *Client) GetUserByEmail(ctx context.Context, email string) (*models.UserWithDecrypted, error) {
