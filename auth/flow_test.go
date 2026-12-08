@@ -111,3 +111,12 @@ func TestRespondAuthFlowHandlesPendingAndErrorOutcomes(t *testing.T) {
 		}
 	})
 }
+
+func TestSessionCookieNames(t *testing.T) {
+	if AuthSessionCookie != "auth-session" {
+		t.Fatalf("AuthSessionCookie = %q, want %q", AuthSessionCookie, "auth-session")
+	}
+	if config.DefaultAegisSSOCookieName != "sso-token" {
+		t.Fatalf("DefaultAegisSSOCookieName = %q, want %q", config.DefaultAegisSSOCookieName, "sso-token")
+	}
+}

@@ -75,7 +75,7 @@ Handler (编排层)
                             验证 App-Service 关系
                             [尝试 SSO 快速路径]
                             创建 AuthFlow
-                            设置 Cookie (aegis-session)
+                            设置 Cookie (auth-session)
                             HTTP 300 + Location
                             ═══════════════════════════════►
 
@@ -162,7 +162,7 @@ Authorize 是认证流程的起点，负责创建 AuthFlow 认证会话。
 5. 获取应用 IDP 配置
 6. 构建 AuthFlow（设置 ConnectionMap）
 7. 持久化 Flow 到 Redis
-8. 设置 `aegis-session` Cookie，HTTP 300 重定向到登录页
+8. 设置 `auth-session` Cookie，HTTP 300 重定向到登录页
 
 ### 2.3 Login 端点（POST /auth/login）
 
@@ -592,7 +592,7 @@ POST /auth/authorize
 
 | 属性 | 值 | 说明 |
 |------|-----|------|
-| Name | aegis-sso | Cookie 名称 |
+| Name | sso-token | Cookie 名称 |
 | Secure | true | 仅 HTTPS |
 | HttpOnly | true | 防 XSS |
 | SameSite | Lax | 允许顶级导航携带 |
@@ -766,8 +766,8 @@ GET auth:code:{code} → 如果存在 → DEL auth:code:{code} → 返回数据
 
 | Cookie | Secure | HttpOnly | SameSite | 用途 |
 |--------|--------|----------|----------|------|
-| aegis-session | ✅ | ✅ | None | AuthFlow 会话 |
-| aegis-sso | ✅ | ✅ | Lax | SSO 会话 |
+| auth-session | ✅ | ✅ | None | AuthFlow 会话 |
+| sso-token | ✅ | ✅ | Lax | SSO 会话 |
 
 ### 13.4 Token 安全
 

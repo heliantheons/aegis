@@ -530,7 +530,7 @@ func GetLoginACFailWindow(connection string) time.Duration {
 // SSO 默认值
 const (
 	DefaultAegisSSOTTL        = 7 * 24 * time.Hour // SSO Token 默认有效期 7 天
-	DefaultAegisSSOCookieName = "aegis-sso"        // SSO Cookie 默认名称
+	DefaultAegisSSOCookieName = "sso-token"        // SSO Cookie 默认名称
 )
 
 // GetSSOMasterKeys 获取 SSO master key 列表（逗号分割，每个为 Base64URL 编码的 48 字节 seed）
