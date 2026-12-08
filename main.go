@@ -18,7 +18,6 @@ import (
 	"github.com/heliantheons/aegis/middleware"
 	hermesrpc "github.com/heliantheons/aegis/rpc/hermes"
 	"github.com/heliantheons/common/config"
-	platformlog "github.com/heliantheons/common/log"
 	"github.com/heliantheons/common/logger"
 	"github.com/heliantheons/common/observability"
 	pkgredis "github.com/heliantheons/common/redis"
@@ -32,10 +31,6 @@ func main() {
 		Debug:  config.IsDebug(),
 	})
 	defer logger.Sync()
-	profileLog, err := platformlog.New(platformlog.Config{Service: "aegis"})
-	if err != nil {
-		logger.Fatalf("初始化 Aegis 错误日志失败: %v", err)
-	}
 	defer initTracing()()
 	if err := aegisconfig.Validate(); err != nil {
 		logger.Fatalf("Aegis 配置校验失败: %v", err)
@@ -72,7 +67,7 @@ func main() {
 	logger.Infof("[Auth] Redis 连接成功")
 
 	cacheManager := cache.NewManager(client, redis)
-	aegisHandler, err := initializeAegis(client, cacheManager, profileLog)
+	aegisHandler, err := initializeAegis(client, cacheManager)
 	if err != nil {
 		logger.Fatalf("初始化 aegis 失败: %v", err)
 	}

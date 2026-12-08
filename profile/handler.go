@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	stderrors "errors"
 	"io"
-	"log/slog"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -25,14 +24,12 @@ import (
 type Handler struct {
 	hermes *hermes.Client
 	mfaSvc *mfa.Service
-	log    *slog.Logger
 }
 
-func NewHandler(hermesClient *hermes.Client, mfaSvc *mfa.Service, log *slog.Logger) *Handler {
+func NewHandler(hermesClient *hermes.Client, mfaSvc *mfa.Service) *Handler {
 	return &Handler{
 		hermes: hermesClient,
 		mfaSvc: mfaSvc,
-		log:    log,
 	}
 }
 
@@ -410,7 +407,10 @@ func (h *Handler) writeProfileLookupError(c *gin.Context, err error) {
 		}
 	}
 	failure := errs.Wrap(kind, "", err)
-	errs.Record(ctx, h.log, failure)
+	errs.Record(ctx, nil, failure)
+	if kind.IsServer() {
+		c.Errors = append(c.Errors, &gin.Error{Err: failure, Type: gin.ErrorTypePrivate})
+	}
 	switch kind {
 	case errs.KindNotFound:
 		h.writeError(c, errors.NewNotFound("user not found"))

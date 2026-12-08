@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"time"
 
 	"github.com/heliantheons/aegis-go/utilities/key"
@@ -44,7 +43,7 @@ import (
 	"github.com/heliantheons/common/throttle"
 )
 
-func initializeAegis(hermesClient *hermes.Client, cacheManager *cache.Manager, profileLog *slog.Logger) (*auth.Handler, error) {
+func initializeAegis(hermesClient *hermes.Client, cacheManager *cache.Manager) (*auth.Handler, error) {
 	if hermesClient == nil {
 		return nil, fmt.Errorf("hermes client is required")
 	}
@@ -88,7 +87,7 @@ func initializeAegis(hermesClient *hermes.Client, cacheManager *cache.Manager, p
 	authenticateSvc := authenticate.NewService(cacheManager, ac)
 	authorizeSvc := authorize.NewService(cacheManager, hermesClient, userService, tokenSvc, pool, 5*time.Minute)
 	challengeSvc := challenge.NewService(cacheManager, registry)
-	profileHandler := profile.NewHandler(hermesClient, mfaSvc, profileLog)
+	profileHandler := profile.NewHandler(hermesClient, mfaSvc)
 
 	eventPublisher, err := initEventPublisher(pool, tokenSvc)
 	if err != nil {
