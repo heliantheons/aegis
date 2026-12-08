@@ -13,6 +13,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/heliantheons/aegis/config"
 	"github.com/heliantheons/aegis/internal/cache"
@@ -222,16 +224,20 @@ func TestAuthorizationRedirectMustMatchRegistrationExactly(t *testing.T) {
 
 type authorizationRegistry struct {
 	grpc.ClientConnInterface
-	lookups int
-	reject  bool
+	lookups   int
+	reject    bool
+	lookupErr error
 }
 
 func (r *authorizationRegistry) Invoke(_ context.Context, method string, _ any, reply any, _ ...grpc.CallOption) error {
 	switch method {
 	case hermesv1.ProvisionService_GetApplication_FullMethodName:
 		r.lookups++
+		if r.lookupErr != nil {
+			return r.lookupErr
+		}
 		if r.reject {
-			return errors.New("application not registered")
+			return status.Error(codes.NotFound, "application not registered")
 		}
 		application, ok := reply.(*hermesv1.Application)
 		if !ok {
@@ -269,6 +275,7 @@ func TestAuthorizePostErrorsValidateBeforeRegistryAndReturnJSON(t *testing.T) {
 		name       string
 		change     func(url.Values)
 		reject     bool
+		lookupErr  error
 		malformed  bool
 		lookup     bool
 		wantStatus int
@@ -277,6 +284,7 @@ func TestAuthorizePostErrorsValidateBeforeRegistryAndReturnJSON(t *testing.T) {
 		{name: "unauthorized audience returns JSON forbidden", lookup: true, wantStatus: http.StatusForbidden, wantError: "access_denied"},
 		{name: "unregistered redirect", change: func(q url.Values) { q.Set("redirect_uri", "https://evil.example/callback") }, lookup: true, wantStatus: http.StatusBadRequest, wantError: "invalid_request"},
 		{name: "unknown client", reject: true, lookup: true, wantStatus: http.StatusBadRequest, wantError: "client_not_found"},
+		{name: "upstream unavailable returns redacted 503", lookupErr: status.Error(codes.Unavailable, "private hermes outage"), lookup: true, wantStatus: http.StatusServiceUnavailable, wantError: "server_error"},
 		{name: "duplicate client", change: func(q url.Values) { q.Add("client_id", "other") }, wantStatus: http.StatusBadRequest, wantError: "invalid_request"},
 		{name: "duplicate redirect", change: func(q url.Values) { q.Add("redirect_uri", "https://evil.example/callback") }, wantStatus: http.StatusBadRequest, wantError: "invalid_request"},
 		{name: "duplicate state", change: func(q url.Values) { q.Add("state", "duplicate") }, wantStatus: http.StatusBadRequest, wantError: "invalid_request"},
@@ -294,7 +302,7 @@ func TestAuthorizePostErrorsValidateBeforeRegistryAndReturnJSON(t *testing.T) {
 		{name: "malformed form body", malformed: true, wantStatus: http.StatusBadRequest, wantError: "invalid_request"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			registry := &authorizationRegistry{reject: tt.reject}
+			registry := &authorizationRegistry{reject: tt.reject, lookupErr: tt.lookupErr}
 			h := authorizationHandler(t, registry)
 			form := standardAuthorizationQuery()
 			form.Set("audience", "iris")
@@ -313,6 +321,9 @@ func TestAuthorizePostErrorsValidateBeforeRegistryAndReturnJSON(t *testing.T) {
 			router.ServeHTTP(recorder, request)
 			if (registry.lookups > 0) != tt.lookup {
 				t.Fatalf("registry lookups = %d, want lookup %v", registry.lookups, tt.lookup)
+			}
+			if strings.Contains(recorder.Body.String(), "private hermes outage") {
+				t.Fatalf("authorize leaked upstream detail: %s", recorder.Body.String())
 			}
 			if recorder.Code != tt.wantStatus || recorder.Header().Get("Location") != "" || !strings.Contains(recorder.Body.String(), `"error":"`+tt.wantError+`"`) {
 				t.Fatalf("response = %d %q %s, want status %d error %q", recorder.Code, recorder.Header().Get("Location"), recorder.Body.String(), tt.wantStatus, tt.wantError)

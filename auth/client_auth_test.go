@@ -52,8 +52,8 @@ func TestResolveTokenClientCredentials(t *testing.T) {
 		if err == nil {
 			t.Fatal("resolveTokenClientCredentials() accepted client_secret in form body")
 		}
-		if got := autherrors.ToAuthError(err).Code; got != autherrors.CodeInvalidClient {
-			t.Fatalf("error code = %q, want %q", got, autherrors.CodeInvalidClient)
+		if !autherrors.Is(err, autherrors.CodeInvalidClient) {
+			t.Fatalf("error = %v, want %q", err, autherrors.CodeInvalidClient)
 		}
 	})
 
@@ -94,8 +94,8 @@ func TestResolveTokenClientCredentials(t *testing.T) {
 		if err == nil {
 			t.Fatal("resolveTokenClientCredentials() accepted client_secret in form body")
 		}
-		if got := autherrors.ToAuthError(err).Code; got != autherrors.CodeInvalidClient {
-			t.Fatalf("error code = %q, want %q", got, autherrors.CodeInvalidClient)
+		if !autherrors.Is(err, autherrors.CodeInvalidClient) {
+			t.Fatalf("error = %v, want %q", err, autherrors.CodeInvalidClient)
 		}
 	})
 
@@ -107,8 +107,8 @@ func TestResolveTokenClientCredentials(t *testing.T) {
 		if err == nil {
 			t.Fatal("resolveTokenClientCredentials() accepted a mismatched client id")
 		}
-		if got := autherrors.ToAuthError(err).Code; got != autherrors.CodeInvalidClient {
-			t.Fatalf("error code = %q, want %q", got, autherrors.CodeInvalidClient)
+		if !autherrors.Is(err, autherrors.CodeInvalidClient) {
+			t.Fatalf("error = %v, want %q", err, autherrors.CodeInvalidClient)
 		}
 	})
 }

@@ -2,12 +2,15 @@ package authenticate
 
 import (
 	"context"
+	"errors"
+	"fmt"
 
 	autherrors "github.com/heliantheons/aegis/errors"
 	"github.com/heliantheons/aegis/internal/authenticator"
 	"github.com/heliantheons/aegis/internal/authenticator/idp"
 	"github.com/heliantheons/aegis/internal/types"
 	"github.com/heliantheons/aegis/models"
+	"github.com/heliantheons/common/errs"
 )
 
 // 编译期接口检查
@@ -79,11 +82,11 @@ func (a *IDPAuthenticator) Authenticate(ctx context.Context, flow *types.AuthFlo
 		if connection == idp.TypeUser || connection == idp.TypeStaff {
 			return false, autherrors.NewInvalidCredentials("authentication failed")
 		}
-		return false, autherrors.NewServerErrorf("idp login failed: %v", err)
+		return false, fmt.Errorf("idp login: %w", err)
 	}
 
 	if userInfo == nil {
-		return false, autherrors.NewServerError("idp login returned nil user info")
+		return false, errs.Internal(errors.New("idp login returned nil user info"))
 	}
 
 	domain := string(idp.GetDomain(connection))

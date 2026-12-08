@@ -25,6 +25,7 @@ import (
 	"github.com/heliantheons/aegis/models"
 	"github.com/heliantheons/aegis/rpc/hermes"
 	"github.com/heliantheons/common/async"
+	"github.com/heliantheons/common/errs"
 	"github.com/heliantheons/common/helpers"
 	"github.com/heliantheons/common/logger"
 )
@@ -128,7 +129,7 @@ func (s *Service) CheckIdentityRequirements(ctx context.Context, flow *types.Aut
 	userIdentities, err := s.userSvc.GetIdentityTypes(ctx, flow.User.OpenID)
 	if err != nil {
 		logger.Warnf("[Authorize] 获取用户身份失败: %v", err)
-		return autherrors.NewServerError("failed to check identity requirements")
+		return fmt.Errorf("check identity requirements: %w", err)
 	}
 
 	existingSet := make(map[string]bool, len(userIdentities))
@@ -252,7 +253,10 @@ func (s *Service) AuthenticateClient(
 	app, err := s.cache.GetApplication(ctx, clientID)
 	if err != nil {
 		logger.Warnf("[Token] 加载客户端失败 - client_id: %s, error: %v", clientID, err)
-		return nil, autherrors.NewInvalidClient("client authentication failed")
+		if errs.IsKind(err, errs.KindNotFound) {
+			return nil, autherrors.NewInvalidClient("client authentication failed")
+		}
+		return nil, err
 	}
 
 	confidential := len(app.ClientSecretVerifiers) > 0
@@ -469,7 +473,7 @@ func (s *Service) RevokeUserRefreshTokens(ctx context.Context, openID string) er
 func (s *Service) allowedServiceSet(ctx context.Context, appID string) (map[string]bool, error) {
 	relations, err := s.cache.GetAppServiceRelations(ctx, appID)
 	if err != nil {
-		return nil, autherrors.NewServerError("check relation failed")
+		return nil, fmt.Errorf("check relation: %w", err)
 	}
 	allowedSet := make(map[string]bool, len(relations))
 	for _, rel := range relations {
@@ -485,7 +489,10 @@ func (s *Service) issueServiceAccessToken(
 ) (*TokenResponse, error) {
 	svc, err := s.cache.GetService(ctx, audience)
 	if err != nil {
-		return nil, autherrors.NewInvalidRequestf("service %s not found", audience)
+		if errs.IsKind(err, errs.KindNotFound) {
+			return nil, autherrors.NewInvalidRequestf("service %s not found", audience)
+		}
+		return nil, err
 	}
 	if svc.AccessTokenExpiresIn == 0 {
 		return nil, autherrors.NewInvalidRequestf("access_token_expires_in not configured for service %s", svc.ServiceID)
@@ -582,7 +589,7 @@ func (s *Service) resolveAuthCodeFlow(ctx context.Context, req *TokenRequest) (*
 
 func (s *Service) exchangeMultiAudienceAuthCode(ctx context.Context, flow *types.AuthFlow) (MultiAudienceTokenResponse, error) {
 	if flow.User == nil || flow.User.OpenID == "" {
-		return nil, autherrors.NewServerError("failed to resolve user subject")
+		return nil, errs.Internal(errors.New("failed to resolve user subject"))
 	}
 	audiences, err := resolveAudiences(nil, flow.Request.Audiences)
 	if err != nil {
@@ -678,7 +685,7 @@ func (s *Service) generateTokens(ctx context.Context, flow *types.AuthFlow) (*To
 	scope := strings.Join(flow.GrantedScopes, " ")
 
 	if flow.User == nil || flow.User.OpenID == "" {
-		return nil, autherrors.NewServerError("failed to resolve user subject")
+		return nil, errs.Internal(errors.New("failed to resolve user subject"))
 	}
 
 	// 签发 access token
@@ -893,7 +900,7 @@ func validateMultiAudienceExchange(req *MultiAudienceTokenRequest, flow *types.A
 		return autherrors.NewInvalidGrant("invalid code verifier")
 	}
 	if flow.User == nil || flow.User.OpenID == "" {
-		return autherrors.NewServerError("failed to resolve user subject")
+		return errs.Internal(errors.New("failed to resolve user subject"))
 	}
 	return nil
 }
@@ -925,7 +932,7 @@ func (s *Service) generateMultiAudienceTokens(
 
 	relations, err := s.cache.GetAppServiceRelations(ctx, flow.Application.AppID)
 	if err != nil {
-		return nil, autherrors.NewServerError("check relation failed")
+		return nil, fmt.Errorf("check relation: %w", err)
 	}
 	allowedSet := make(map[string]bool, len(relations))
 	for _, rel := range relations {
@@ -939,7 +946,10 @@ func (s *Service) generateMultiAudienceTokens(
 
 		svc, err := s.cache.GetService(ctx, audience)
 		if err != nil {
-			return nil, autherrors.NewServiceNotFoundf("service not found: %s", audience)
+			if errs.IsKind(err, errs.KindNotFound) {
+				return nil, autherrors.NewServiceNotFoundf("service not found: %s", audience)
+			}
+			return nil, err
 		}
 
 		scope := audienceScope.GetScope()

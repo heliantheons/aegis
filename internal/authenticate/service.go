@@ -2,6 +2,7 @@ package authenticate
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/go-json-experiment/json"
@@ -83,7 +84,7 @@ func (s *Service) GetFlow(ctx context.Context, flowID string) (*types.AuthFlow, 
 	var flow types.AuthFlow
 	if err := json.Unmarshal(data, &flow); err != nil {
 		logger.Errorf("[Authenticate] 反序列化 Flow 失败 - FlowID: %s, Error: %v", flowID, err)
-		return nil, autherrors.NewServerErrorf("unmarshal flow failed: %v", err)
+		return nil, fmt.Errorf("unmarshal flow: %w", err)
 	}
 
 	return &flow, nil
@@ -93,7 +94,7 @@ func (s *Service) GetFlow(ctx context.Context, flowID string) (*types.AuthFlow, 
 func (s *Service) SaveFlow(ctx context.Context, flow *types.AuthFlow) error {
 	data, err := json.Marshal(flow)
 	if err != nil {
-		return autherrors.NewServerErrorf("marshal flow failed: %v", err)
+		return fmt.Errorf("marshal flow: %w", err)
 	}
 
 	return s.cache.SaveAuthFlow(ctx, flow.ID, data)

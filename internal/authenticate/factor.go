@@ -2,6 +2,7 @@ package authenticate
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	tokendef "github.com/heliantheons/aegis-go/utilities/token"
@@ -11,6 +12,7 @@ import (
 	"github.com/heliantheons/aegis/internal/authenticator/factor"
 	"github.com/heliantheons/aegis/internal/types"
 	"github.com/heliantheons/common/accessctl"
+	"github.com/heliantheons/common/errs"
 	"github.com/heliantheons/common/logger"
 )
 
@@ -103,11 +105,11 @@ func (a *FactorAuthenticator) Authenticate(ctx context.Context, flow *types.Auth
 	principal := ct.Subject()
 	idpAuth, ok := authenticator.GlobalRegistry().Get(delegatingIDP)
 	if !ok {
-		return false, autherrors.NewServerErrorf("delegating IDP %q not registered", delegatingIDP)
+		return false, errs.Internal(fmt.Errorf("delegating IDP %q not registered", delegatingIDP))
 	}
 	resolver, ok := idpAuth.(authenticator.IdentityResolver)
 	if !ok {
-		return false, autherrors.NewServerErrorf("delegating IDP %q does not support identity resolve", delegatingIDP)
+		return false, errs.Internal(fmt.Errorf("delegating IDP %q does not support identity resolve", delegatingIDP))
 	}
 	userInfo, err := resolver.Resolve(ctx, principal)
 	if err != nil {

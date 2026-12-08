@@ -2,7 +2,6 @@ package hermes
 
 import (
 	"context"
-	"fmt"
 
 	hermesv1 "github.com/heliantheons/aegis/internal/rpc/hermes/v1"
 	"github.com/heliantheons/aegis/models"
@@ -13,7 +12,7 @@ import (
 func (c *Client) ListApplicationServiceRelations(ctx context.Context, appID string) ([]models.ApplicationServiceRelation, error) {
 	resp, err := c.resource.GetApplicationServiceRelations(ctx, &hermesv1.GetApplicationServiceRelationsRequest{AppId: appID})
 	if err != nil {
-		return nil, fmt.Errorf("获取应用服务关系失败: %w", err)
+		return nil, classifyRPCError(ctx, err)
 	}
 	relations := make([]models.ApplicationServiceRelation, 0, len(resp.Relations))
 	for _, r := range resp.Relations {
@@ -31,7 +30,7 @@ func (c *Client) ListRelationships(ctx context.Context, serviceID, subjectType, 
 		SubjectId:   subjectID,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("查询关系失败: %w", err)
+		return nil, classifyRPCError(ctx, err)
 	}
 	items := make([]models.Relationship, 0, len(resp.Items))
 	for _, r := range resp.Items {

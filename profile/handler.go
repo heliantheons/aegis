@@ -113,7 +113,7 @@ func (h *Handler) UpdateProfile(c *gin.Context) {
 
 	if hasProfileUpdates {
 		if err := h.hermes.PatchUser(ctx, openid, updates); err != nil {
-			h.writeError(c, errors.NewServerError(err.Error()))
+			h.writeError(c, err)
 			return
 		}
 	}
@@ -135,7 +135,7 @@ func (h *Handler) ListIdentities(c *gin.Context) {
 
 	identities, err := h.hermes.ListUserIdentities(c.Request.Context(), openid)
 	if err != nil {
-		h.writeError(c, errors.NewServerError(err.Error()))
+		h.writeError(c, err)
 		return
 	}
 
@@ -155,7 +155,7 @@ func (h *Handler) BindIdentity(c *gin.Context) {
 		h.writeError(c, errors.NewInvalidToken("not authenticated"))
 		return
 	}
-	h.writeError(c, errors.NewServerError("not implemented"))
+	h.writeError(c, errs.Internal(stderrors.New("not implemented")))
 }
 
 func (h *Handler) UnbindIdentity(c *gin.Context) {
@@ -163,7 +163,7 @@ func (h *Handler) UnbindIdentity(c *gin.Context) {
 		h.writeError(c, errors.NewInvalidToken("not authenticated"))
 		return
 	}
-	h.writeError(c, errors.NewServerError("not implemented"))
+	h.writeError(c, errs.Internal(stderrors.New("not implemented")))
 }
 
 func (h *Handler) GetMFAStatus(c *gin.Context) {
@@ -176,13 +176,13 @@ func (h *Handler) GetMFAStatus(c *gin.Context) {
 	ctx := c.Request.Context()
 	status, err := h.mfaSvc.Status(ctx, openid)
 	if err != nil {
-		h.writeError(c, errors.NewServerError(err.Error()))
+		h.writeError(c, err)
 		return
 	}
 
 	summaries, err := h.mfaSvc.ListCredentials(ctx, openid)
 	if err != nil {
-		h.writeError(c, errors.NewServerError(err.Error()))
+		h.writeError(c, err)
 		return
 	}
 
@@ -392,19 +392,8 @@ func (h *Handler) DeleteMFA(c *gin.Context) {
 }
 
 func (h *Handler) writeError(c *gin.Context, err error) {
-	var authErr *errors.AuthError
-	if stderrors.As(err, &authErr) {
-		c.JSON(authErr.HTTPStatus, authErr)
-		return
-	}
-	e := errs.From(err)
-	errs.Record(c.Request.Context(), nil, e)
-	code := e.Kind.String()
-	if e.Kind.IsServer() {
-		c.Errors = append(c.Errors, &gin.Error{Err: e, Type: gin.ErrorTypePrivate})
-		code = errors.CodeServerError
-	}
-	c.JSON(e.HTTPStatus(), errors.New(e.HTTPStatus(), code, e.PublicMessage()))
+	authErr := errors.Resolve(c, err)
+	c.JSON(authErr.HTTPStatus, authErr)
 }
 
 func (h *Handler) changePassword(ctx context.Context, openid, oldPassword, newPassword string) error {
@@ -438,7 +427,7 @@ func (h *Handler) beginWebAuthnRegistration(c *gin.Context, openID, credType str
 	}
 	resp, err := h.mfaSvc.CreateWebAuthnEnrollment(ctx, user)
 	if err != nil {
-		h.writeError(c, errors.NewServerError(err.Error()))
+		h.writeError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{

@@ -2,7 +2,6 @@ package hermes
 
 import (
 	"context"
-	"fmt"
 
 	hermesv1 "github.com/heliantheons/aegis/internal/rpc/hermes/v1"
 	"github.com/heliantheons/aegis/models"
@@ -13,7 +12,7 @@ import (
 func (c *Client) GetDomain(ctx context.Context, domainID string) (*models.Domain, error) {
 	resp, err := c.provision.GetDomain(ctx, &hermesv1.GetDomainRequest{DomainId: domainID})
 	if err != nil {
-		return nil, fmt.Errorf("获取域失败: %w", err)
+		return nil, classifyLookupError(ctx, err, "domain not found")
 	}
 	return domainFromProto(resp), nil
 }
@@ -21,7 +20,7 @@ func (c *Client) GetDomain(ctx context.Context, domainID string) (*models.Domain
 func (c *Client) ListDomainIDPConfigs(ctx context.Context, domainID string) ([]*models.DomainIDPConfig, error) {
 	resp, err := c.provision.GetDomainIDPConfigs(ctx, &hermesv1.GetDomainRequest{DomainId: domainID})
 	if err != nil {
-		return nil, fmt.Errorf("获取域 IDP 配置失败: %w", err)
+		return nil, classifyRPCError(ctx, err)
 	}
 	configs := make([]*models.DomainIDPConfig, 0, len(resp.GetConfigs()))
 	for _, cfg := range resp.GetConfigs() {
@@ -35,7 +34,7 @@ func (c *Client) ListDomainIDPConfigs(ctx context.Context, domainID string) ([]*
 func (c *Client) GetApplication(ctx context.Context, appID string) (*models.Application, error) {
 	resp, err := c.provision.GetApplication(ctx, &hermesv1.GetApplicationRequest{AppId: appID})
 	if err != nil {
-		return nil, fmt.Errorf("获取应用失败: %w", err)
+		return nil, classifyLookupError(ctx, err, "application not found")
 	}
 	return applicationFromProto(resp), nil
 }
@@ -43,7 +42,7 @@ func (c *Client) GetApplication(ctx context.Context, appID string) (*models.Appl
 func (c *Client) ListApplicationIDPConfigs(ctx context.Context, appID string) ([]*models.ApplicationIDPConfig, error) {
 	resp, err := c.provision.GetApplicationIDPConfigs(ctx, &hermesv1.GetApplicationRequest{AppId: appID})
 	if err != nil {
-		return nil, fmt.Errorf("获取应用 IDP 配置失败: %w", err)
+		return nil, classifyRPCError(ctx, err)
 	}
 	configs := make([]*models.ApplicationIDPConfig, 0, len(resp.Configs))
 	for _, cfg := range resp.Configs {
@@ -57,7 +56,7 @@ func (c *Client) ListApplicationIDPConfigs(ctx context.Context, appID string) ([
 func (c *Client) GetService(ctx context.Context, serviceID string) (*models.Service, error) {
 	resp, err := c.provision.GetService(ctx, &hermesv1.GetServiceRequest{ServiceId: serviceID})
 	if err != nil {
-		return nil, fmt.Errorf("获取服务失败: %w", err)
+		return nil, classifyLookupError(ctx, err, "service not found")
 	}
 	return serviceFromProto(resp), nil
 }
@@ -68,7 +67,7 @@ func (c *Client) GetServiceChallengeSetting(ctx context.Context, serviceID, chal
 		Type:      challengeType,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("获取 Challenge 配置失败: %w", err)
+		return nil, classifyLookupError(ctx, err, "challenge setting not found")
 	}
 	return challengeSettingFromProto(resp), nil
 }

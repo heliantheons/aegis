@@ -76,8 +76,8 @@ func TestResolveCATClientID(t *testing.T) {
 			if err == nil {
 				t.Fatal("resolveCATClientID() accepted invalid CAT")
 			}
-			if got := autherrors.ToAuthError(err).Code; got != autherrors.CodeInvalidClient {
-				t.Fatalf("error code = %q, want %q", got, autherrors.CodeInvalidClient)
+			if !autherrors.Is(err, autherrors.CodeInvalidClient) {
+				t.Fatalf("error = %v, want %q", err, autherrors.CodeInvalidClient)
 			}
 		})
 	}
