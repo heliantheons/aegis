@@ -9,11 +9,14 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/heliantheons/aegis-go/utilities/key"
 	pkgtoken "github.com/heliantheons/aegis-go/utilities/token"
@@ -26,7 +29,9 @@ import (
 
 type profileUserRegistry struct {
 	grpc.ClientConnInterface
-	lookups []string
+	lookups    []string
+	lookupErr  error
+	emptyReply bool
 }
 
 func (r *profileUserRegistry) Invoke(_ context.Context, method string, request, reply any, _ ...grpc.CallOption) error {
@@ -42,6 +47,9 @@ func (r *profileUserRegistry) Invoke(_ context.Context, method string, request, 
 		return fmt.Errorf("unexpected response %T", reply)
 	}
 	r.lookups = append(r.lookups, req.Openid)
+	if r.lookupErr != nil || r.emptyReply {
+		return r.lookupErr
+	}
 	nickname, email := "Current nickname", "current@example.com"
 	user.User = &hermesv1.User{Openid: req.Openid, Nickname: &nickname, Email: &email, EmailVerified: true}
 	user.Phone = "+123456789"
@@ -115,6 +123,40 @@ func TestProfileUsesIrisTokenAndCurrentUser(t *testing.T) {
 			}
 			if len(registry.lookups) != before+1 || registry.lookups[before] != "user-123" {
 				t.Fatalf("profile user lookups = %v", registry.lookups)
+			}
+		})
+	}
+	accessToken := signedProfileToken(t, privateKey, seed, "iris", time.Hour)
+	for _, tc := range []struct {
+		name       string
+		lookupErr  error
+		emptyReply bool
+		wantStatus int
+		wantCode   string
+	}{
+		{"user missing", status.Error(codes.NotFound, "private RPC detail"), false, http.StatusNotFound, "not_found"},
+		{"database failure", status.Error(codes.Internal, "private RPC detail"), false, http.StatusInternalServerError, "server_error"},
+		{"dependency unavailable", status.Error(codes.Unavailable, "private RPC detail"), false, http.StatusServiceUnavailable, "server_error"},
+		{"lookup timed out", status.Error(codes.DeadlineExceeded, "private RPC detail"), false, http.StatusGatewayTimeout, "server_error"},
+		{"service auth failed", status.Error(codes.Unauthenticated, "private RPC detail"), false, http.StatusInternalServerError, "server_error"},
+		{"upstream canceled", status.Error(codes.Canceled, "private RPC detail"), false, http.StatusInternalServerError, "server_error"},
+		{"malformed reply", nil, true, http.StatusInternalServerError, "server_error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			registry.lookupErr = tc.lookupErr
+			registry.emptyReply = tc.emptyReply
+			request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/profile", nil)
+			request.Header.Set("Authorization", "Bearer "+accessToken)
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, request)
+			var body struct {
+				Code string `json:"error"`
+			}
+			if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+			if response.Code != tc.wantStatus || body.Code != tc.wantCode || strings.Contains(response.Body.String(), "private RPC detail") {
+				t.Fatalf("profile failure = %d %s; want %d %s without upstream details", response.Code, response.Body.String(), tc.wantStatus, tc.wantCode)
 			}
 		})
 	}
