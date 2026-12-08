@@ -149,8 +149,8 @@ func domainKeyProvider(cm *cache.Manager, ssoID string, sel keySelector) key.Mul
 }
 
 func initKeyProviders(cm *cache.Manager) (key.MultiOf, key.MultiOf, key.MultiOf, key.MultiOf) {
-	domainSign := domainKeyProvider(cm, token.SSOIssuer, selectPrivateKey)
-	domainVerify := domainKeyProvider(cm, token.SSOIssuer, selectPublicKey)
+	domainSign := domainKeyProvider(cm, token.SSOClientID, selectPrivateKey)
+	domainVerify := domainKeyProvider(cm, token.SSOClientID, selectPublicKey)
 
 	serviceKey := key.MultiOf(func(ctx context.Context, audience string) ([][]byte, error) {
 		if audience == token.SSOAudience {

@@ -1018,7 +1018,7 @@ func (h *Handler) issueSSOCookie(c *gin.Context, ctx context.Context, flow *type
 
 	sso := pkgtoken.NewClaimsBuilder().
 		Issuer(token.SSOIssuer).
-		ClientID(token.SSOIssuer).
+		ClientID(token.SSOClientID).
 		Audience(token.SSOAudience).
 		ExpiresIn(config.GetSSOTTL()).
 		Build(token.NewSSOTokenBuilder().

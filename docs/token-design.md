@@ -270,9 +270,9 @@ kid    = h + base64url(d)    // 总长 51 字符
 
 ```json
 {
-  "iss": "aegis",
-  "cli": "aegis",
-  "aud": "aegis",
+  "iss": "sso",
+  "cli": "sso",
+  "aud": "sso",
   "iat": "2024-01-01T00:00:00Z",
   "exp": "2024-01-08T00:00:00Z",
   "nbf": "2024-01-01T00:00:00Z",
@@ -298,8 +298,10 @@ kid    = h + base64url(d)    // 总长 51 字符
 
 - 默认有效期 7 天
 - 域隔离身份（每个域独立 OpenID）
-- 自签发自验证（iss = cli = aud = "aegis"）
+- 自签发自验证（iss = cli = aud = "sso"），`sso` 为内部保留身份，不用于注册业务应用或服务
 - 无 `scope`
+- 统一走 `Service.Issue` / `Service.Verify`，通过 `client_id="sso"` / `audience="sso"` 路由到原有 `sso.master-key`
+- 从旧身份 `iss=cli=aud="aegis"` 切换后，旧 SSO Cookie 无法通过新的密钥路由验签，授权入口会清理旧 Cookie 并要求重新登录；不保留旧身份回退
 
 ---
 
@@ -307,11 +309,11 @@ kid    = h + base64url(d)    // 总长 51 字符
 
 ### 5.1 设计原则
 
-以下 PASETO Token 类型共享 `Issue` 和 `Verify` 入口，通过接口多态区分行为差异；JWT ID Token 使用独立的 `IssueIDToken` 入口。
+PASETO Token 类型（UAT / SAT / XAT / CT / SSO）共享 `Issue` 和 `Verify` 入口，通过接口多态区分行为差异；JWT ID Token 使用独立的 `IssueIDToken` 入口。
 
-- **签发差异**由 `encryptableToken` 接口决定：实现该接口的 Token（UAT、SSO）会将 payload 加密到 sub 字段；未实现的（SAT、XAT）直接签名
-- **验证差异**由 `decryptableToken` 接口决定：实现该接口的 Token 在验签后自动解密 sub 并填充数据
-- **密钥选择**由 Token 自身的 `GetClientID()` 和 `GetAudience()` 驱动，无需特殊分支
+- **签发差异**：UAT / SSO 将身份数据加密到 `sub` 字段；SAT / XAT 直接签名
+- **验证差异**：UAT / SSO 在验签后自动解密 `sub` 并填充身份数据
+- **密钥选择**：由 Token 的 `ClientID()` 和 `Audience()` 驱动；内部保留身份 `sso` 路由到 `sso.master-key`，业务客户端（包括 `aegis`）路由到 Hermes 的域/服务密钥，不需要独立的 SSO 签发或验签入口
 
 ### 5.2 Token 构建（Builder 模式）
 
@@ -339,8 +341,8 @@ token := NewClaimsBuilder().
 ```
 
 密钥选择规则：
-- 签名：`domainKeyStore.Get(clientID)` — SSO 时 clientID = "aegis"
-- 加密：`serviceKeyStore.Get(audience)` — SSO 时 audience = "aegis"
+- 签名：`domainKeyStore.Get(clientID)` — `clientID == SSOClientID`（`"sso"`）时返回 SSO master key，否则按 Hermes Application → Domain 查询
+- 加密：`serviceKeyStore.Get(audience)` — `audience == SSOAudience`（`"sso"`）时返回 SSO master key，否则按 Hermes Service 查询
 
 ### 5.4 验证流程（`Service.Verify`）
 
