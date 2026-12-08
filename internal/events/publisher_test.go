@@ -2,6 +2,8 @@ package events
 
 import (
 	"context"
+	"crypto/ecdh"
+	"crypto/hpke"
 	"encoding/json"
 	"errors"
 	"testing"
@@ -28,17 +30,22 @@ func (b *recordingBus) PublishAsync(_ context.Context, ev commoneventing.Event) 
 }
 
 func TestChallengePublisherSealsDeliveryDataAndRoutesByChannelType(t *testing.T) {
-	pubKey, privKey, err := cryptoutil.GenerateX25519KeyPair()
+	kem := hpke.DHKEM(ecdh.X25519())
+	pubKey, privKey, err := cryptoutil.GenerateHPKEKeyPair(kem)
 	if err != nil {
-		t.Fatalf("GenerateX25519KeyPair() error = %v", err)
+		t.Fatalf("GenerateHPKEKeyPair() error = %v", err)
 	}
-	sealer, err := cryptoutil.NewX25519Sealer("mail-2026-01", pubKey)
+	privRaw, err := privKey.Bytes()
 	if err != nil {
-		t.Fatalf("NewX25519Sealer() error = %v", err)
+		t.Fatalf("privKey.Bytes() error = %v", err)
 	}
-	opener, err := cryptoutil.NewX25519OpenerFromSpec("mail-2026-01:" + cryptoutil.EncodeKey(privKey.Bytes()))
+	sealer, err := cryptoutil.NewHPKESealer("mail-2026-01", pubKey)
 	if err != nil {
-		t.Fatalf("NewX25519OpenerFromSpec() error = %v", err)
+		t.Fatalf("NewHPKESealer() error = %v", err)
+	}
+	opener, err := cryptoutil.NewHPKEOpenerFromSpec(kem, "mail-2026-01:"+cryptoutil.EncodeKey(privRaw))
+	if err != nil {
+		t.Fatalf("NewHPKEOpenerFromSpec() error = %v", err)
 	}
 
 	bus := &recordingBus{}
@@ -150,13 +157,13 @@ func TestChallengePublisherSyncPublishFailureAndMissingSealer(t *testing.T) {
 	}
 
 	// Bus Publish failure propagates for delivery events.
-	pubKey, _, err := cryptoutil.GenerateX25519KeyPair()
+	pubKey, _, err := cryptoutil.GenerateHPKEKeyPair(hpke.DHKEM(ecdh.X25519()))
 	if err != nil {
-		t.Fatalf("GenerateX25519KeyPair() error = %v", err)
+		t.Fatalf("GenerateHPKEKeyPair() error = %v", err)
 	}
-	sealer, err := cryptoutil.NewX25519Sealer("mail-2026-01", pubKey)
+	sealer, err := cryptoutil.NewHPKESealer("mail-2026-01", pubKey)
 	if err != nil {
-		t.Fatalf("NewX25519Sealer() error = %v", err)
+		t.Fatalf("NewHPKESealer() error = %v", err)
 	}
 	bus.publishErr = errors.New("keryx unavailable")
 	pub := NewChallengePublisher(bus, "aegis", map[string]cryptoutil.Sealer{

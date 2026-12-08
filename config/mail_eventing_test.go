@@ -1,6 +1,8 @@
 package config
 
 import (
+	"crypto/ecdh"
+	"crypto/hpke"
 	"testing"
 
 	cryptoutil "github.com/heliantheons/common/crypto"
@@ -18,9 +20,9 @@ func TestValidateEventingConfig(t *testing.T) {
 		t.Fatal("expected error when eventing is enabled without email-code seal key")
 	}
 
-	pub, _, err := cryptoutil.GenerateX25519KeyPair()
+	pub, _, err := cryptoutil.GenerateHPKEKeyPair(hpke.DHKEM(ecdh.X25519()))
 	if err != nil {
-		t.Fatalf("GenerateX25519KeyPair() error = %v", err)
+		t.Fatalf("GenerateHPKEKeyPair() error = %v", err)
 	}
 	setHTTPTestConfig(t, "eventing.email-code-seal-key", "mail-2026-01:"+cryptoutil.EncodeKey(pub.Bytes()))
 	if err := validateEventingConfig(); err != nil {

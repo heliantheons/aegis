@@ -24,17 +24,17 @@ const (
 // 元数据保持明文供审计、风控与各渠道订阅方消费；涉及敏感投递数据（如 OTP 验证码）时，
 // 通过 SealedPayload 使用接收方 X25519 公钥密封并绑定 CloudEvent 上下文 AAD。
 type ChallengeEventData struct {
-	ChallengeID   string                `json:"challenge_id"`
-	ClientID      string                `json:"client_id"`
-	Audience      string                `json:"audience"`
-	Type          string                `json:"type,omitempty"`
-	ChannelType   string                `json:"channel_type"`
-	Channel       string                `json:"channel,omitempty"`
-	IP            string                `json:"ip,omitempty"`
-	Reason        string                `json:"reason,omitempty"`
-	ExpiresAt     *time.Time            `json:"expires_at,omitempty"`
-	OccurredAt    time.Time             `json:"occurred_at"`
-	SealedPayload *cryptoutil.SealedBox `json:"sealed_payload,omitempty"`
+	ChallengeID   string               `json:"challenge_id"`
+	ClientID      string               `json:"client_id"`
+	Audience      string               `json:"audience"`
+	Type          string               `json:"type,omitempty"`
+	ChannelType   string               `json:"channel_type"`
+	Channel       string               `json:"channel,omitempty"`
+	IP            string               `json:"ip,omitempty"`
+	Reason        string               `json:"reason,omitempty"`
+	ExpiresAt     *time.Time           `json:"expires_at,omitempty"`
+	OccurredAt    time.Time            `json:"occurred_at"`
+	SealedPayload *cryptoutil.Envelope `json:"sealed_payload,omitempty"`
 }
 
 // EventType 返回标准格式的 Challenge 事件类型：
