@@ -105,19 +105,25 @@ func (p *EmailOTPProvider) sendOTP(ctx context.Context, ch *types.Challenge) err
 		return err
 	}
 
+	scene := otpScene(ch.Type)
 	if p.emailSender != nil {
 		if err := p.emailSender.SendCode(ctx, SendCodeRequest{
 			ChallengeID: ch.ID,
 			Email:       ch.Channel,
 			Code:        code,
-			Scene:       otpScene(ch.Type),
+			Scene:       scene,
 			ExpiresAt:   ch.ExpiresAt,
 		}); err != nil {
 			logger.Errorf("[EmailOTP] 发送邮件失败: %v", err)
 			return err
 		}
+	} else {
+		// 事件驱动投递模式：由外层 ChallengePublisher 密封 DeliveryData 并同步发布至 Keryx。
+		ch.DeliveryData = map[string]any{
+			"code":  code,
+			"scene": scene,
+		}
 	}
-
 	logger.Infof("[EmailOTP] 已发送验证码 - Email: %s", helpers.MaskEmail(ch.Channel))
 	return nil
 }

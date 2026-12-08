@@ -1,99 +1,177 @@
 package events
 
 import (
-	"net/http"
-	"net/http/httptest"
+	"context"
+	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
-	cloudevents "github.com/cloudevents/sdk-go/v2"
-
 	"github.com/heliantheons/aegis/internal/types"
+	cryptoutil "github.com/heliantheons/common/crypto"
 	commoneventing "github.com/heliantheons/common/eventing"
 )
 
-func TestChallengePublisherPublishesCloudEvents(t *testing.T) {
-	type captured struct {
-		contentType string
-		event       commoneventing.Event
-	}
-	received := make(chan captured, 3)
+type recordingBus struct {
+	syncEvents  []commoneventing.Event
+	asyncEvents []commoneventing.Event
+	publishErr  error
+}
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ev, err := cloudevents.NewEventFromHTTPRequest(r)
-		if err != nil {
-			t.Errorf("decode cloud event: %v", err)
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		received <- captured{contentType: r.Header.Get("Content-Type"), event: *ev}
-		w.WriteHeader(http.StatusAccepted)
-	}))
-	defer srv.Close()
+func (b *recordingBus) Publish(_ context.Context, ev commoneventing.Event) error {
+	b.syncEvents = append(b.syncEvents, ev)
+	return b.publishErr
+}
 
-	bus, err := commoneventing.New(commoneventing.Config{
-		Endpoint: srv.URL,
-		Source:   DefaultSource,
-		Timeout:  2 * time.Second,
-	})
+func (b *recordingBus) PublishAsync(_ context.Context, ev commoneventing.Event) {
+	b.asyncEvents = append(b.asyncEvents, ev)
+}
+
+func TestChallengePublisherSealsDeliveryDataAndRoutesByChannelType(t *testing.T) {
+	pubKey, privKey, err := cryptoutil.GenerateX25519KeyPair()
 	if err != nil {
-		t.Fatalf("commoneventing.New() error = %v", err)
+		t.Fatalf("GenerateX25519KeyPair() error = %v", err)
 	}
-	pub := NewChallengePublisher(bus)
+	sealer, err := cryptoutil.NewX25519Sealer("mail-2026-01", pubKey)
+	if err != nil {
+		t.Fatalf("NewX25519Sealer() error = %v", err)
+	}
+	opener, err := cryptoutil.NewX25519OpenerFromSpec("mail-2026-01:" + cryptoutil.EncodeKey(privKey.Bytes()))
+	if err != nil {
+		t.Fatalf("NewX25519OpenerFromSpec() error = %v", err)
+	}
 
+	bus := &recordingBus{}
+	pub := NewChallengePublisher(bus, "aegis", map[string]cryptoutil.Sealer{
+		string(types.ChannelTypeEmailOTP): sealer,
+	})
+
+	exp := time.Now().UTC().Add(5 * time.Minute).Truncate(time.Second)
 	ch := &types.Challenge{
 		ID:          "ch-001",
 		ClientID:    "atlas",
-		Audience:    "iris",
-		Type:        "staff:verify",
+		Audience:    "chaos",
+		Type:        "login",
 		ChannelType: types.ChannelTypeEmailOTP,
-		Channel:     "heliannuuthus@gmail.com",
+		Channel:     "user@example.com",
 		IP:          "198.51.100.10",
+		ExpiresAt:   exp,
+		DeliveryData: map[string]any{
+			"code":  "654321",
+			"scene": "otp_login",
+		},
 	}
 
-	pub.PublishChallengeInitiated(t.Context(), ch, "")
+	if err := pub.PublishChallengeInitiated(t.Context(), ch, ""); err != nil {
+		t.Fatalf("PublishChallengeInitiated() error = %v", err)
+	}
 	pub.PublishChallengeFailed(t.Context(), ch, "198.51.100.11", "invalid_proof")
 	pub.PublishChallengeVerified(t.Context(), ch, "198.51.100.12")
 
-	gotByType := map[string]commoneventing.Event{}
-	deadline := time.After(3 * time.Second)
-	for len(gotByType) < 3 {
-		select {
-		case cap := <-received:
-			if cap.contentType != commoneventing.ContentTypeCloudEvents {
-				t.Fatalf("Content-Type = %q, want %q", cap.contentType, commoneventing.ContentTypeCloudEvents)
-			}
-			gotByType[cap.event.Type()] = cap.event
-		case <-deadline:
-			t.Fatalf("timed out waiting for 3 events, got %d", len(gotByType))
-		}
+	if len(bus.syncEvents) != 1 {
+		t.Fatalf("syncEvents len = %d, want 1", len(bus.syncEvents))
+	}
+	if len(bus.asyncEvents) != 2 {
+		t.Fatalf("asyncEvents len = %d, want 2", len(bus.asyncEvents))
 	}
 
-	initiated, ok := gotByType[EventTypeChallengeInitiated]
-	if !ok {
-		t.Fatalf("missing %s", EventTypeChallengeInitiated)
+	initiated := bus.syncEvents[0]
+	if initiated.Type() != "com.heliantheons.challenge.email-code.initiated" {
+		t.Fatalf("initiated.Type() = %q, want com.heliantheons.challenge.email-code.initiated", initiated.Type())
 	}
-	if initiated.SpecVersion() != commoneventing.SpecVersionV1 || initiated.Source() != DefaultSource || initiated.Subject() != "ch-001" {
-		t.Fatalf("unexpected envelope: %s", initiated.String())
+	if initiated.Source() != "aegis" || initiated.Subject() != "ch-001" {
+		t.Fatalf("unexpected metadata: source=%q subject=%q", initiated.Source(), initiated.Subject())
 	}
+
+	// Ensure plaintext OTP does not appear anywhere in raw event JSON.
+	rawEvent, err := json.Marshal(initiated)
+	if err != nil {
+		t.Fatalf("json.Marshal(initiated) error = %v", err)
+	}
+	if string(rawEvent) == "" || contains(string(rawEvent), "654321") {
+		t.Fatalf("plaintext OTP leaked in event payload: %s", string(rawEvent))
+	}
+
 	var data ChallengeEventData
 	if err := initiated.DataAs(&data); err != nil {
-		t.Fatalf("DataAs(initiated) error = %v", err)
+		t.Fatalf("DataAs() error = %v", err)
 	}
-	if data.ClientID != "atlas" || data.Audience != "iris" || data.ChannelType != "email-code" || data.Channel != "heliannuuthus@gmail.com" || data.IP != "198.51.100.10" {
-		t.Fatalf("unexpected initiated data: %#v", data)
+	if data.SealedPayload == nil {
+		t.Fatal("expected SealedPayload to be populated on email-code initiated event")
+	}
+	if data.Channel != "user@example.com" || data.ChannelType != "email-code" || data.IP != "198.51.100.10" {
+		t.Fatalf("unexpected ChallengeEventData: %+v", data)
+	}
+	if data.ExpiresAt == nil || !data.ExpiresAt.Equal(exp) {
+		t.Fatalf("ExpiresAt = %v, want %v", data.ExpiresAt, exp)
 	}
 
-	failed := gotByType[EventTypeChallengeFailed]
+	var decrypted struct {
+		Code  string `json:"code"`
+		Scene string `json:"scene"`
+	}
+	if err := commoneventing.OpenPayload(t.Context(), opener, initiated, *data.SealedPayload, &decrypted); err != nil {
+		t.Fatalf("OpenPayload() error = %v", err)
+	}
+	if decrypted.Code != "654321" || decrypted.Scene != "otp_login" {
+		t.Fatalf("unexpected decrypted payload: %+v", decrypted)
+	}
+
+	// Verified & failed events must be async, channel-scoped, and never contain SealedPayload.
+	if bus.asyncEvents[0].Type() != "com.heliantheons.challenge.email-code.failed" {
+		t.Fatalf("failed type = %q", bus.asyncEvents[0].Type())
+	}
 	var failedData ChallengeEventData
-	if err := failed.DataAs(&failedData); err != nil {
-		t.Fatalf("DataAs(failed) error = %v", err)
+	if err := bus.asyncEvents[0].DataAs(&failedData); err != nil {
+		t.Fatalf("failed DataAs() error = %v", err)
 	}
-	if failedData.Reason != "invalid_proof" || failedData.IP != "198.51.100.11" {
-		t.Fatalf("unexpected failed data: %#v", failedData)
+	if failedData.Reason != "invalid_proof" || failedData.SealedPayload != nil {
+		t.Fatalf("unexpected failedData: %+v", failedData)
 	}
 
-	if _, ok := gotByType[EventTypeChallengeVerified]; !ok {
-		t.Fatalf("missing %s", EventTypeChallengeVerified)
+	if bus.asyncEvents[1].Type() != "com.heliantheons.challenge.email-code.verified" {
+		t.Fatalf("verified type = %q", bus.asyncEvents[1].Type())
 	}
+}
+
+func TestChallengePublisherSyncPublishFailureAndMissingSealer(t *testing.T) {
+	ch := &types.Challenge{
+		ID:           "ch-002",
+		ChannelType:  types.ChannelTypeEmailOTP,
+		Channel:      "user@example.com",
+		DeliveryData: map[string]any{"code": "111222", "scene": "otp_login"},
+	}
+
+	// Missing sealer returns error.
+	bus := &recordingBus{}
+	pubNoSealer := NewChallengePublisher(bus, "aegis", nil)
+	if err := pubNoSealer.PublishChallengeInitiated(t.Context(), ch, ""); err == nil {
+		t.Fatal("expected error when sealer is missing for DeliveryData")
+	}
+
+	// Bus Publish failure propagates for delivery events.
+	pubKey, _, err := cryptoutil.GenerateX25519KeyPair()
+	if err != nil {
+		t.Fatalf("GenerateX25519KeyPair() error = %v", err)
+	}
+	sealer, err := cryptoutil.NewX25519Sealer("mail-2026-01", pubKey)
+	if err != nil {
+		t.Fatalf("NewX25519Sealer() error = %v", err)
+	}
+	bus.publishErr = errors.New("keryx unavailable")
+	pub := NewChallengePublisher(bus, "aegis", map[string]cryptoutil.Sealer{
+		string(types.ChannelTypeEmailOTP): sealer,
+	})
+	if err := pub.PublishChallengeInitiated(t.Context(), ch, ""); err == nil {
+		t.Fatal("expected sync publish error to propagate")
+	}
+}
+
+func contains(s, sub string) bool {
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if s[i:i+len(sub)] == sub {
+			return true
+		}
+	}
+	return false
 }
