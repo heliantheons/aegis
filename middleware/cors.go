@@ -7,14 +7,6 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-const (
-	wildcard             = "*"
-	defaultAllowMethods  = "GET, POST, PUT, DELETE, OPTIONS, PATCH"
-	defaultAllowHeaders  = "Content-Type, Authorization, X-Requested-With, traceparent, tracestate, baggage"
-	defaultExposeHeaders = "Location, WWW-Authenticate, X-Trace-ID"
-	defaultMaxAge        = "86400"
-)
-
 // OriginResolver 返回允许写入响应的 Origin，空字符串表示不开放跨域读取。
 type OriginResolver func(string) string
 
@@ -31,7 +23,7 @@ func AnyOrigin(_ string) string { return wildcard }
 // CORS 校验实际请求的来源并设置跨域响应头。
 func CORS(options CORSOptions) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if origin := c.GetHeader("Origin"); origin != "" && !setCORSHeaders(c, &options, origin) {
+		if origin := c.GetHeader(headerOrigin); origin != "" && !setCORSHeaders(c, &options, origin) {
 			c.AbortWithStatus(http.StatusForbidden)
 			return
 		}
@@ -46,8 +38,8 @@ func Preflight(options CORSOptions) gin.HandlerFunc {
 		methods = strings.Join(options.AllowMethods, ", ")
 	}
 	return func(c *gin.Context) {
-		origin := c.GetHeader("Origin")
-		if c.Request.Method != http.MethodOptions || origin == "" || c.GetHeader("Access-Control-Request-Method") == "" {
+		origin := c.GetHeader(headerOrigin)
+		if c.Request.Method != http.MethodOptions || origin == "" || c.GetHeader(headerAccessControlRequestMethod) == "" {
 			c.Next()
 			return
 		}
@@ -55,9 +47,9 @@ func Preflight(options CORSOptions) gin.HandlerFunc {
 			c.AbortWithStatus(http.StatusForbidden)
 			return
 		}
-		c.Header("Access-Control-Allow-Methods", methods)
-		c.Header("Access-Control-Allow-Headers", defaultAllowHeaders)
-		c.Header("Access-Control-Max-Age", defaultMaxAge)
+		c.Header(headerAccessControlAllowMethods, methods)
+		c.Header(headerAccessControlAllowHeaders, defaultAllowHeaders)
+		c.Header(headerAccessControlMaxAge, defaultMaxAge)
 		c.AbortWithStatus(http.StatusNoContent)
 	}
 }
@@ -68,32 +60,32 @@ func setCORSHeaders(c *gin.Context, options *CORSOptions, origin string) bool {
 		allowedOrigin = options.ResolveOrigin(origin)
 	}
 	if allowedOrigin != wildcard || options.AllowCredentials {
-		c.Writer.Header().Add("Vary", "Origin")
+		c.Writer.Header().Add(headerVary, headerOrigin)
 	}
 	if allowedOrigin == "" || (options.AllowCredentials && (allowedOrigin == wildcard || normalizeOrigin(origin) == "")) {
 		return false
 	}
-	c.Header("Access-Control-Allow-Origin", allowedOrigin)
-	c.Header("Access-Control-Expose-Headers", defaultExposeHeaders)
+	c.Header(headerAccessControlAllowOrigin, allowedOrigin)
+	c.Header(headerAccessControlExposeHeaders, defaultExposeHeaders)
 	if options.AllowCredentials {
-		c.Header("Access-Control-Allow-Credentials", "true")
+		c.Header(headerAccessControlAllowCredentials, corsAllowCredentials)
 	}
 	return true
 }
 
 // AllowOrigin applies the verified client's noncredentialed actual-response policy.
 func AllowOrigin(c *gin.Context, origins []string) bool {
-	origin := c.GetHeader("Origin")
+	origin := c.GetHeader(headerOrigin)
 	if origin == "" {
 		return true
 	}
-	c.Writer.Header().Add("Vary", "Origin")
+	c.Writer.Header().Add(headerVary, headerOrigin)
 	normalized := normalizeOrigin(origin)
 	if normalized != "" {
 		for _, allowed := range origins {
 			if allowed == wildcard || allowed == normalized || normalizeOrigin(allowed) == normalized {
-				c.Header("Access-Control-Allow-Origin", origin)
-				c.Header("Access-Control-Expose-Headers", defaultExposeHeaders)
+				c.Header(headerAccessControlAllowOrigin, origin)
+				c.Header(headerAccessControlExposeHeaders, defaultExposeHeaders)
 				return true
 			}
 		}

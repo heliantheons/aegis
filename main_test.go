@@ -93,15 +93,19 @@ func TestCookieRouteRequestProtection(t *testing.T) {
 		AllowCredentials: true,
 	}, middleware.ProtectCookieRequests([]string{trusted}))
 	for _, path := range []string{"/authorize", "/login", "/idps", "/binding", "/challenge", "/challenge/test", "/logout"} {
-		for _, source := range []string{"missing", "untrusted", "same-site rogue"} {
+		for _, source := range []string{"missing form", "untrusted", "same-site rogue", "same-site json"} {
 			t.Run(path+"/"+source, func(t *testing.T) {
 				request := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api"+path, strings.NewReader("{"))
 				request.Header.Set("Content-Type", "application/json")
 				switch source {
+				case "missing form":
+					request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 				case "untrusted":
 					request.Header.Set("Origin", "https://evil.example")
 				case "same-site rogue":
 					request.Header.Set("Origin", "https://evil.example")
+					request.Header.Set("Sec-Fetch-Site", "same-site")
+				case "same-site json":
 					request.Header.Set("Sec-Fetch-Site", "same-site")
 				}
 				recorder := httptest.NewRecorder()
@@ -113,7 +117,7 @@ func TestCookieRouteRequestProtection(t *testing.T) {
 		}
 	}
 	for _, path := range []string{"/authorize", "/login", "/idps", "/binding"} {
-		for _, source := range []string{"origin", "cross-site trusted", "fetch metadata", "referer"} {
+		for _, source := range []string{"origin", "cross-site trusted", "fetch metadata", "referer", "non-browser json", "miniprogram json"} {
 			t.Run(path+"/trusted "+source, func(t *testing.T) {
 				request := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api"+path, strings.NewReader("{"))
 				request.Header.Set("Content-Type", "application/json")
@@ -126,7 +130,10 @@ func TestCookieRouteRequestProtection(t *testing.T) {
 				case "fetch metadata":
 					request.Header.Set("Sec-Fetch-Site", "same-origin")
 				case "referer":
+					request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 					request.Header.Set("Referer", trusted+"/login")
+				case "miniprogram json":
+					request.Header.Set("Referer", "https://servicewechat.com/wx123/0/page-frame.html")
 				}
 				recorder := httptest.NewRecorder()
 				router.ServeHTTP(recorder, request)
