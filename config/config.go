@@ -497,6 +497,24 @@ const (
 	DefaultLoginACFailWindow = 30 * time.Minute // 登录默认：30 分钟窗口
 )
 
+// GetLoginInitiateLimits 获取密码 KE1 初始化的账号请求速率限制。
+func GetLoginInitiateLimits() map[string]int {
+	raw := Cfg().GetStringMap("aegis.login.rate-limit.account-limits")
+	if len(raw) == 0 {
+		return map[string]int{"1m": 10, "1h": 60}
+	}
+	return parseIntMap(raw)
+}
+
+// GetLoginInitiateIPLimits 获取密码 KE1 初始化的 IP 请求速率限制。
+func GetLoginInitiateIPLimits() map[string]int {
+	raw := Cfg().GetStringMap("aegis.login.rate-limit.ip-limits")
+	if len(raw) == 0 {
+		return map[string]int{"1m": 30, "1h": 300}
+	}
+	return parseIntMap(raw)
+}
+
 // GetLoginACThreshold 获取登录的限流阈值
 // 优先读 aegis.login.access-control.{connection}.captcha-threshold
 // 回退到 aegis.login.access-control.captcha-threshold

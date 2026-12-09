@@ -14,6 +14,7 @@ require (
 	github.com/heliantheons/aegis-go/utilities v0.0.5
 	github.com/heliantheons/common v0.0.9
 	github.com/heliantheons/common/crypto/asymmetric v0.1.0
+	github.com/heliantheons/common/crypto/kdf v0.1.0
 	github.com/pquerna/otp v1.5.0
 	github.com/swaggo/files v1.0.1
 	github.com/swaggo/gin-swagger v1.6.0

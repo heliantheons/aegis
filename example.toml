@@ -75,6 +75,14 @@ fail-window = "30m"
 captcha-threshold = 5
 fail-window = "30m"
 
+[aegis.login.rate-limit.account-limits]
+"1m" = 10
+"1h" = 60
+
+[aegis.login.rate-limit.ip-limits]
+"1m" = 30
+"1h" = 300
+
 [identity]
 consumer-idps = ["wxmp", "ttmp", "almp", "user", "passkey"]
 platform-idps = ["github", "google", "staff", "passkey"]

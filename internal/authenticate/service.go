@@ -14,22 +14,17 @@ import (
 	"github.com/heliantheons/aegis/internal/cache"
 	"github.com/heliantheons/aegis/internal/types"
 	"github.com/heliantheons/aegis/models"
-	"github.com/heliantheons/common/accessctl"
 	"github.com/heliantheons/common/logger"
 )
 
-// Service 认证服务
+// Service 编排认证流程，并将限流策略交给登录访问控制组件。
 type Service struct {
-	cache *cache.Manager
-	ac    *accessctl.Manager
+	cache  *cache.Manager
+	limits *LoginAccess
 }
 
-// NewService 创建认证服务
-func NewService(cache *cache.Manager, ac *accessctl.Manager) *Service {
-	return &Service{
-		cache: cache,
-		ac:    ac,
-	}
+func NewService(cache *cache.Manager, limits *LoginAccess) *Service {
+	return &Service{cache: cache, limits: limits}
 }
 
 // ==================== AuthFlow 管理 ====================
@@ -119,22 +114,18 @@ func (s *Service) Authenticate(ctx context.Context, flow *types.AuthFlow, params
 	}
 
 	success, err := auth.Authenticate(ctx, flow, params...)
-	if err != nil {
+	if err != nil && !autherrors.Is(err, autherrors.CodeInvalidCredentials) && !autherrors.Is(err, autherrors.CodeInvalidToken) {
 		return false, err
 	}
-	if success {
+	if success && err == nil {
 		logger.Infof("[Authenticate] 认证成功 - FlowID: %s, Connection: %s", flow.ID, flow.Connection)
 		return true, nil
 	}
-
 	principal := extractStringParam(params, 1)
-	policy := buildACPolicy(flow, principal)
-	if action, retryAfter := s.ac.Strike(ctx, policy); action == accessctl.ACRateLimited {
-		logger.Warnf("[Authenticate] 认证失败且频率达阈值，限流 - FlowID: %s, RetryAfter: %ds", flow.ID, retryAfter)
-		return false, autherrors.NewTooManyRequests(retryAfter)
+	if limitErr := s.limits.recordFailure(ctx, flow, principal); limitErr != nil {
+		return false, limitErr
 	}
-
-	return false, nil
+	return false, err
 }
 
 // ==================== 辅助方法 ====================
@@ -168,6 +159,11 @@ func (s *Service) SaveOAuthTransaction(ctx context.Context, tx *idp.OAuthTransac
 // ConsumeOAuthTransaction 原子消费上游 OAuth 交易状态。
 func (s *Service) ConsumeOAuthTransaction(ctx context.Context, state string) (*idp.OAuthTransaction, error) {
 	return s.cache.ConsumeOAuthTransaction(ctx, state)
+}
+
+// ProbePasswordLogin 在初始化密码认证前检查失败锁定与账号/IP 请求频率。
+func (s *Service) ProbePasswordLogin(ctx context.Context, flow *types.AuthFlow, principal string) error {
+	return s.limits.probePasswordLogin(ctx, flow, principal)
 }
 
 // buildConnectionConfig 构建单个 IDP 的 ConnectionConfig（合并应用级配置）
@@ -204,18 +200,6 @@ func (s *Service) addReferencedConnections(result map[string]*types.ConnectionCo
 			}
 		}
 	}
-}
-
-// buildACPolicy 构建验证频率计数策略
-// Key 维度：rl:login:{audience}:{connection}:{principal}
-func buildACPolicy(flow *types.AuthFlow, principal string) *accessctl.Policy {
-	audience := ""
-	if flow.Request != nil {
-		audience = flow.Request.Audience
-	}
-	return accessctl.NewPolicy(types.RateLimitKeyPrefixLoginFail + audience + ":" + flow.Connection + ":" + principal).
-		FailWindow(config.GetLoginACFailWindow(flow.Connection)).
-		ThrottleAt(config.GetLoginACThreshold(flow.Connection))
 }
 
 // extractStringParam 安全地从 params 切片中提取 string 类型参数
