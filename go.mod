@@ -11,7 +11,7 @@ require (
 	github.com/golang-jwt/jwt/v5 v5.3.0
 	github.com/heliantheons/aegis-go/guard v0.0.4
 	github.com/heliantheons/aegis-go/service v0.0.4
-	github.com/heliantheons/aegis-go/utilities v0.0.4
+	github.com/heliantheons/aegis-go/utilities v0.0.5
 	github.com/heliantheons/common v0.0.8
 	github.com/pquerna/otp v1.5.0
 	github.com/swaggo/files v1.0.1
