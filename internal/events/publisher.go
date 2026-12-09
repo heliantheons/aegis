@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/heliantheons/aegis/internal/types"
-	cryptoutil "github.com/heliantheons/common/crypto"
+	"github.com/heliantheons/common/crypto/asymmetric"
 	commoneventing "github.com/heliantheons/common/eventing"
 	"github.com/heliantheons/common/logger"
 )
@@ -34,7 +34,7 @@ type ChallengeEventData struct {
 	Reason        string               `json:"reason,omitempty"`
 	ExpiresAt     *time.Time           `json:"expires_at,omitempty"`
 	OccurredAt    time.Time            `json:"occurred_at"`
-	SealedPayload *cryptoutil.Envelope `json:"sealed_payload,omitempty"`
+	SealedPayload *asymmetric.Envelope `json:"sealed_payload,omitempty"`
 }
 
 // EventType 返回标准格式的 Challenge 事件类型：
@@ -75,11 +75,11 @@ func (*NoopPublisher) PublishChallengeFailed(context.Context, *types.Challenge, 
 type ChallengePublisher struct {
 	bus     commoneventing.Publisher
 	source  string
-	sealers map[string]cryptoutil.Sealer
+	sealers map[string]asymmetric.Sealer
 }
 
 // NewChallengePublisher 创建 Challenge 领域事件发布器（传入 nil 时退回空实现）。
-func NewChallengePublisher(bus commoneventing.Publisher, source string, sealers map[string]cryptoutil.Sealer) *ChallengePublisher {
+func NewChallengePublisher(bus commoneventing.Publisher, source string, sealers map[string]asymmetric.Sealer) *ChallengePublisher {
 	if bus == nil {
 		bus = commoneventing.NewNoopPublisher()
 	}
@@ -87,7 +87,7 @@ func NewChallengePublisher(bus commoneventing.Publisher, source string, sealers 
 	if trimmedSource == "" {
 		trimmedSource = DefaultSource
 	}
-	copiedSealers := make(map[string]cryptoutil.Sealer, len(sealers))
+	copiedSealers := make(map[string]asymmetric.Sealer, len(sealers))
 	for k, v := range sealers {
 		if v == nil {
 			continue
