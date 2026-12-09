@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/heliantheons/aegis/internal/types"
-	cryptoutil "github.com/heliantheons/common/crypto"
+	"github.com/heliantheons/common/crypto/asymmetric"
 	commoneventing "github.com/heliantheons/common/eventing"
 )
 
@@ -31,7 +31,7 @@ func (b *recordingBus) PublishAsync(_ context.Context, ev commoneventing.Event) 
 
 func TestChallengePublisherSealsDeliveryDataAndRoutesByChannelType(t *testing.T) {
 	kem := hpke.DHKEM(ecdh.X25519())
-	pubKey, privKey, err := cryptoutil.GenerateHPKEKeyPair(kem)
+	pubKey, privKey, err := asymmetric.GenerateHPKEKeyPair(kem)
 	if err != nil {
 		t.Fatalf("GenerateHPKEKeyPair() error = %v", err)
 	}
@@ -39,17 +39,17 @@ func TestChallengePublisherSealsDeliveryDataAndRoutesByChannelType(t *testing.T)
 	if err != nil {
 		t.Fatalf("privKey.Bytes() error = %v", err)
 	}
-	sealer, err := cryptoutil.NewHPKESealer("mail-2026-01", pubKey)
+	sealer, err := asymmetric.NewHPKESealer("mail-2026-01", pubKey)
 	if err != nil {
 		t.Fatalf("NewHPKESealer() error = %v", err)
 	}
-	opener, err := cryptoutil.NewHPKEOpenerFromSpec(kem, "mail-2026-01:"+cryptoutil.EncodeKey(privRaw))
+	opener, err := asymmetric.NewHPKEOpenerFromSpec(kem, "mail-2026-01:"+asymmetric.EncodeKey(privRaw))
 	if err != nil {
 		t.Fatalf("NewHPKEOpenerFromSpec() error = %v", err)
 	}
 
 	bus := &recordingBus{}
-	pub := NewChallengePublisher(bus, "aegis", map[string]cryptoutil.Sealer{
+	pub := NewChallengePublisher(bus, "aegis", map[string]asymmetric.Sealer{
 		string(types.ChannelTypeEmailOTP): sealer,
 	})
 
@@ -157,16 +157,16 @@ func TestChallengePublisherSyncPublishFailureAndMissingSealer(t *testing.T) {
 	}
 
 	// Bus Publish failure propagates for delivery events.
-	pubKey, _, err := cryptoutil.GenerateHPKEKeyPair(hpke.DHKEM(ecdh.X25519()))
+	pubKey, _, err := asymmetric.GenerateHPKEKeyPair(hpke.DHKEM(ecdh.X25519()))
 	if err != nil {
 		t.Fatalf("GenerateHPKEKeyPair() error = %v", err)
 	}
-	sealer, err := cryptoutil.NewHPKESealer("mail-2026-01", pubKey)
+	sealer, err := asymmetric.NewHPKESealer("mail-2026-01", pubKey)
 	if err != nil {
 		t.Fatalf("NewHPKESealer() error = %v", err)
 	}
 	bus.publishErr = errors.New("keryx unavailable")
-	pub := NewChallengePublisher(bus, "aegis", map[string]cryptoutil.Sealer{
+	pub := NewChallengePublisher(bus, "aegis", map[string]asymmetric.Sealer{
 		string(types.ChannelTypeEmailOTP): sealer,
 	})
 	if err := pub.PublishChallengeInitiated(t.Context(), ch, ""); err == nil {

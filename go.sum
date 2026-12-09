@@ -106,12 +106,12 @@ github.com/heliantheons/aegis-go/guard v0.0.4 h1:cVG+dMdALsLMEmTnskUehtSsTJcXI9I
 github.com/heliantheons/aegis-go/guard v0.0.4/go.mod h1:YSrzGeXM4DFLyDYfaHJhA9JwCFwKeXjHuLV4RvWngGU=
 github.com/heliantheons/aegis-go/service v0.0.4 h1:AgLqp9i9PFVw0VurFYr28plI+++fGtilgZTd/B58DWk=
 github.com/heliantheons/aegis-go/service v0.0.4/go.mod h1:fURElPSQszC5BPx5L/FEmdNXnFCYvQ76oZyCQPAPvH8=
-github.com/heliantheons/aegis-go/utilities v0.0.4 h1:fY+G8L6X7ByM6X6W5R9WPRBAoCUkDfOdEU8YBJh6Il8=
-github.com/heliantheons/aegis-go/utilities v0.0.4/go.mod h1:8a5JROm/8c7u0HNNR6KMVaP1LPMwhkg6j8hXfltqfqY=
 github.com/heliantheons/aegis-go/utilities v0.0.5 h1:6g8Fo5XhfNmpC7Oxv9j0wRmXoI2I0ETgNNAafITdb3I=
 github.com/heliantheons/aegis-go/utilities v0.0.5/go.mod h1:8a5JROm/8c7u0HNNR6KMVaP1LPMwhkg6j8hXfltqfqY=
-github.com/heliantheons/common v0.0.8 h1:xv26p57e1Z2brvDkql35FrjbqmlvfSf8HkDhL/TsekI=
-github.com/heliantheons/common v0.0.8/go.mod h1:PuOFsZFy2EB6hdbz7zu6mMncXU9h7YURGOEKuohwgTM=
+github.com/heliantheons/common v0.0.9 h1:LEMfOY5RDApcAIEBysEvkUNQEEZU9Y2l0rkSzIQrEAg=
+github.com/heliantheons/common v0.0.9/go.mod h1:93nTW9mMxeBAwQ/NT6/uvGTZ1XaQGqAcAWj9ICB69tM=
+github.com/heliantheons/common/crypto/asymmetric v0.1.0 h1:2splEDeDy7nFu538l/ILvM1Am8Im5Nnj/4ELOl+xOUI=
+github.com/heliantheons/common/crypto/asymmetric v0.1.0/go.mod h1:aQRxKAdlhxNDxX4gz7PltVwIROWWtM1EMwG/YOsbZSI=
 github.com/josharian/intern v1.0.0 h1:vlS4z54oSdjm0bgjRigI+G1HpF+tI+9rE5LLzOg8HmY=
 github.com/josharian/intern v1.0.0/go.mod h1:5DoeVV0s6jJacbCEi61lwdGj/aVlrQvzHFFd8Hwg//Y=
 github.com/json-iterator/go v1.1.12 h1:PV8peI4a0ysnczrg+LtxykD8LfKY9ML6u2jnxaEnrnM=

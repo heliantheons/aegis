@@ -11,7 +11,7 @@ import (
 	"time"
 
 	baseconfig "github.com/heliantheons/common/config"
-	cryptoutil "github.com/heliantheons/common/crypto"
+	"github.com/heliantheons/common/crypto/asymmetric"
 	commoneventing "github.com/heliantheons/common/eventing"
 )
 
@@ -708,7 +708,7 @@ func validateEventingConfig() error {
 		return errors.New("启用 eventing 时必须配置 email-code 密封公钥（eventing.seal-keys.email-code 或 AEGIS_EVENTING_EMAIL_CODE_SEAL_KEY）")
 	}
 	for chType, spec := range sealKeys {
-		if _, err := cryptoutil.NewHPKESealerFromSpec(hpke.DHKEM(ecdh.X25519()), spec); err != nil {
+		if _, err := asymmetric.NewHPKESealerFromSpec(hpke.DHKEM(ecdh.X25519()), spec); err != nil {
 			return fmt.Errorf("eventing.seal-keys.%s 配置无效: %w", chType, err)
 		}
 	}

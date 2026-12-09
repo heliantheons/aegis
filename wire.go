@@ -39,7 +39,7 @@ import (
 	"github.com/heliantheons/aegis/rpc/hermes"
 	"github.com/heliantheons/common/accessctl"
 	"github.com/heliantheons/common/async"
-	cryptoutil "github.com/heliantheons/common/crypto"
+	"github.com/heliantheons/common/crypto/asymmetric"
 	commoneventing "github.com/heliantheons/common/eventing"
 	"github.com/heliantheons/common/logger"
 	"github.com/heliantheons/common/mail"
@@ -304,9 +304,9 @@ func initEventPublisher(pool *async.Pool, tokenIssuer tokenIssuer) (events.Publi
 	if err != nil {
 		return nil, fmt.Errorf("创建领域事件发布器失败: %w", err)
 	}
-	sealers := make(map[string]cryptoutil.Sealer)
+	sealers := make(map[string]asymmetric.Sealer)
 	for chType, spec := range config.GetEventingSealKeys() {
-		sealer, sealErr := cryptoutil.NewHPKESealerFromSpec(hpke.DHKEM(ecdh.X25519()), spec)
+		sealer, sealErr := asymmetric.NewHPKESealerFromSpec(hpke.DHKEM(ecdh.X25519()), spec)
 		if sealErr != nil {
 			return nil, fmt.Errorf("初始化 %s 事件密封公钥失败: %w", chType, sealErr)
 		}
