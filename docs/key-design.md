@@ -193,7 +193,7 @@ Hermes 在读取接口调用时临时计算明文；Aegis 缓存派生结果的 
 
 ### 4.4 SSO（单点登录）
 
-SSO 使用全局配置的主密钥，不关联具体域。
+SSO 使用全局配置的主密钥，不关联具体域；`iss=aud="aegis"` 表示 Aegis 自签自验，`cli="sso"` 是内部保留客户端身份。
 
 | 字段 | 类型 | 说明 |
 |------|------|------|
@@ -276,11 +276,11 @@ SSO 使用全局配置的主密钥，不关联具体域。
 
 | Store | id 含义 | 返回值 | 备注 |
 |-------|---------|--------|------|
-| domainKeyStore | client_id | domain.main | id="aegis" 时返回 sso.master_key |
+| domainKeyStore | client_id | domain.main | id="sso" 时返回 sso.master_key |
 | serviceKeyStore | audience | service.key | id="aegis" 时返回 sso.master_key |
 | appKeyStore | client_id | app.key | 仅用于 CAT 验签 |
 
-> SSO 不再使用独立的 KeyStore，通过 domainKeyStore / serviceKeyStore 的 id="aegis" 路由到 SSO master key。
+> SSO 继续复用统一签发、验签与加解密组件，不需要独立的 KeyStore 或入口。`sso` 是内部保留客户端，不用于注册业务应用；签名密钥按 `cli="sso"` 查询，加解密密钥按 `aud="aegis"` 查询。真实应用 `client_id="aegis"` 的签名密钥按 Hermes Application → Domain 查询，与 `/api/pubkeys?client_id=aegis` 一致。
 
 ### 6.6 密钥轮换支持
 
