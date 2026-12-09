@@ -10,8 +10,8 @@ import (
 func TestSSOReservedIdentity(t *testing.T) {
 	t.Parallel()
 
-	if SSOClientID != "sso" || SSOIssuer != SSOClientID || SSOAudience != SSOClientID {
-		t.Fatalf("SSO identity = (iss=%q, cli=%q, aud=%q), want (sso, sso, sso)", SSOIssuer, SSOClientID, SSOAudience)
+	if SSOClientID != "sso" || SSOIssuer != "aegis" || SSOAudience != "aegis" {
+		t.Fatalf("SSO identity = (iss=%q, cli=%q, aud=%q), want (aegis, sso, aegis)", SSOIssuer, SSOClientID, SSOAudience)
 	}
 	token := tokendef.NewClaimsBuilder().
 		Issuer(SSOIssuer).

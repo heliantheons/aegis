@@ -270,9 +270,9 @@ kid    = h + base64url(d)    // 总长 51 字符
 
 ```json
 {
-  "iss": "sso",
+  "iss": "aegis",
   "cli": "sso",
-  "aud": "sso",
+  "aud": "aegis",
   "iat": "2024-01-01T00:00:00Z",
   "exp": "2024-01-08T00:00:00Z",
   "nbf": "2024-01-01T00:00:00Z",
@@ -298,10 +298,10 @@ kid    = h + base64url(d)    // 总长 51 字符
 
 - 默认有效期 7 天
 - 域隔离身份（每个域独立 OpenID）
-- 自签发自验证（iss = cli = aud = "sso"），`sso` 为内部保留身份，不用于注册业务应用或服务
+- 自签发自验证（iss = aud = "aegis"），`cli="sso"` 为内部保留客户端身份，不用于注册业务应用
 - 无 `scope`
-- 统一走 `Service.Issue` / `Service.Verify`，通过 `client_id="sso"` / `audience="sso"` 路由到原有 `sso.master-key`
-- 从旧身份 `iss=cli=aud="aegis"` 切换后，旧 SSO Cookie 无法通过新的密钥路由验签，授权入口会清理旧 Cookie 并要求重新登录；不保留旧身份回退
+- 统一走 `Service.Issue` / `Service.Verify`，通过 `client_id="sso"` / `audience="aegis"` 路由到原有 `sso.master-key`
+- 仅从旧 SSO 客户端 `cli="aegis"` 切换到 `cli="sso"`；旧 Cookie 无法通过新的签名密钥路由验签，授权入口会清理旧 Cookie 并要求重新登录；不保留旧身份回退
 
 ---
 
@@ -313,7 +313,7 @@ PASETO Token 类型（UAT / SAT / XAT / CT / SSO）共享 `Issue` 和 `Verify` �
 
 - **签发差异**：UAT / SSO 将身份数据加密到 `sub` 字段；SAT / XAT 直接签名
 - **验证差异**：UAT / SSO 在验签后自动解密 `sub` 并填充身份数据
-- **密钥选择**：由 Token 的 `ClientID()` 和 `Audience()` 驱动；内部保留身份 `sso` 路由到 `sso.master-key`，业务客户端（包括 `aegis`）路由到 Hermes 的域/服务密钥，不需要独立的 SSO 签发或验签入口
+- **密钥选择**：由 Token 的 `ClientID()` 和 `Audience()` 驱动；SSO 使用 `cli="sso"` / `aud="aegis"` 路由到 `sso.master-key`，业务客户端（包括 `cli="aegis"`）的签名密钥由 Hermes 的应用域解析，不需要独立的 SSO 签发或验签入口
 
 ### 5.2 Token 构建（Builder 模式）
 
@@ -342,7 +342,7 @@ token := NewClaimsBuilder().
 
 密钥选择规则：
 - 签名：`domainKeyStore.Get(clientID)` — `clientID == SSOClientID`（`"sso"`）时返回 SSO master key，否则按 Hermes Application → Domain 查询
-- 加密：`serviceKeyStore.Get(audience)` — `audience == SSOAudience`（`"sso"`）时返回 SSO master key，否则按 Hermes Service 查询
+- 加密：`serviceKeyStore.Get(audience)` — `audience == SSOAudience`（`"aegis"`）时返回 SSO master key，否则按 Hermes Service 查询
 
 ### 5.4 验证流程（`Service.Verify`）
 
@@ -407,14 +407,14 @@ d. 匹配成功 → ParseV4Public 验签
 ### 7.1 判断逻辑
 
 ```
-1. 有非空 "token_type" → 使用显式类型（SAT 为 "sat"）；未知类型拒绝
-2. iss == aud == cli（三者相等且非空） → SSO
-3. 有非空 "typ" → XAT
-4. 有 "cli" → UAT（sub 加密）
+1. cli == "sso" 且 iss == aud（非空） → SSO
+2. 有非空 "typ" → XAT
+3. 有 "cli" 和非空 "sub" → UAT（sub 加密）
+4. 有 "cli"，无非空 "sub" → SAT
 5. 无 "cli"/"typ" → CAT
 ```
 
-> 显式令牌种类优先于 SSO 的启发式判断。`token_type` 与 Challenge 的业务 `typ` 相互独立；签发方和消费方使用 Aegis Go SDK `v0.0.2`，并重新签发不带类型标识的旧 SAT。
+> `iss == aud` 表示自签自验，不能仅因普通业务客户端的 `iss == aud == cli` 就识别为 SSO。类型识别只用于路由，仍须完成签名、有效期与受众校验。
 
 ## HTTP 请求与响应边界
 

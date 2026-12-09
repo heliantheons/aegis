@@ -138,7 +138,7 @@ func TestUnifiedSSOAndSATKeyRouting(t *testing.T) {
 					t.Fatalf("Verify(%s) = %v, %v", input.Type(), parsed, err)
 				}
 				if parsedSSO, ok := parsed.(*token.SSOToken); ok {
-					if parsedSSO.ClientID() != "sso" || parsedSSO.GetOpenID("platform") != "open_123" || !strings.HasPrefix(parsedSSO.Subject(), "v4.local.") {
+					if parsedSSO.ClientID() != "sso" || parsedSSO.Issuer() != "aegis" || parsedSSO.Audience() != "aegis" || parsedSSO.GetOpenID("platform") != "open_123" || !strings.HasPrefix(parsedSSO.Subject(), "v4.local.") {
 						t.Fatalf("SSO identity or decrypted payload does not match input")
 					}
 				} else {
@@ -158,20 +158,6 @@ func TestUnifiedSSOAndSATKeyRouting(t *testing.T) {
 				}
 			}
 
-			// audience=aegis is also a regular service lookup, not the SSO encryption key.
-			uat := tokendef.NewClaimsBuilder().Issuer(svc.GetIssuer()).ClientID("aegis").
-				Audience("aegis").ExpiresIn(time.Hour).Build(tokendef.NewUserAccessTokenBuilder().OpenID("u_42"))
-			raw, err := svc.Issue(ctx, uat)
-			if err != nil {
-				t.Fatalf("Issue(UAT) error = %v", err)
-			}
-			parsed, err := svc.Verify(ctx, raw)
-			if err != nil {
-				t.Fatalf("Verify(UAT) error = %v", err)
-			}
-			if parsedUAT, ok := parsed.(*tokendef.UserAccessToken); !ok || parsedUAT.OpenID() != "u_42" {
-				t.Fatalf("Verify(UAT) = %v, want u_42", parsed)
-			}
 		})
 	}
 
@@ -216,7 +202,7 @@ func TestUnifiedSSOAndSATKeyRouting(t *testing.T) {
 			t.Fatalf("Hermes application lookup = %q, want aegis", id)
 		}
 	}
-	if len(conn.applications) == 0 || len(conn.services) == 0 {
-		t.Fatal("regular aegis client/service did not use Hermes key resolution")
+	if len(conn.applications) == 0 || len(conn.services) != 0 {
+		t.Fatal("aegis client must use Hermes domain keys; SSO must use the configured master key")
 	}
 }

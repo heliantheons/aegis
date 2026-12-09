@@ -12,8 +12,8 @@ import (
 const (
 	// SSOClientID 是内部 SSO 保留标识，不与业务应用 client_id 共用。
 	SSOClientID = "sso"
-	SSOIssuer   = SSOClientID
-	SSOAudience = SSOClientID
+	SSOIssuer   = "aegis"
+	SSOAudience = "aegis"
 )
 
 // SSOToken represents a single sign-on session token.
