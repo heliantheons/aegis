@@ -58,30 +58,22 @@ max_age = "3h"
 [aegis.challenge]
 expires-in = "5m"
 
-[aegis.challenge.rate-limit.default-limits]
-"1m" = 1
-"1h" = 10
-"24h" = 20
+[ac.login]
+window = "30m"
+captcha = 3
+lock = 5
+rate = { "1m" = 10, "1h" = 60 }
+ip = { "1m" = 30, "1h" = 300 }
 
-[aegis.challenge.rate-limit.ip-limits]
-"1m" = 5
-"1h" = 50
+[ac.challenge]
+window = "30m"
+captcha = 3
+lock = 5
+rate = { "1m" = 1, "1h" = 10, "24h" = 20 }
+ip = { "1m" = 5, "1h" = 50 }
 
-[aegis.challenge.access-control]
-captcha-threshold = 5
-fail-window = "30m"
-
-[aegis.login.access-control]
-captcha-threshold = 5
-fail-window = "30m"
-
-[aegis.login.rate-limit.account-limits]
-"1m" = 10
-"1h" = 60
-
-[aegis.login.rate-limit.ip-limits]
-"1m" = 30
-"1h" = 300
+[ac.challenge.email-code]
+captcha = 0
 
 [identity]
 consumer-idps = ["wxmp", "ttmp", "almp", "user", "passkey"]

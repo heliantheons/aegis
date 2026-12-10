@@ -6,54 +6,78 @@ import (
 	"slices"
 
 	autherrors "github.com/heliantheons/aegis/errors"
+	aegisac "github.com/heliantheons/aegis/internal/accessctl"
 	"github.com/heliantheons/aegis/internal/authenticator"
 	"github.com/heliantheons/aegis/internal/cache"
 	"github.com/heliantheons/aegis/internal/types"
 	"github.com/heliantheons/aegis/models"
+	"github.com/heliantheons/common/errs"
 	"github.com/heliantheons/common/logger"
 )
+
+type challengeAccessController interface {
+	ProbeChallenge(ctx context.Context, ch *types.Challenge) (aegisac.Decision, error)
+	RecordChallengeFailure(ctx context.Context, ch *types.Challenge) (aegisac.Decision, error)
+	ResetChallengeFailure(ctx context.Context, ch *types.Challenge)
+}
 
 // Service provides atomic challenge operations.
 // Handler is responsible for orchestrating these operations.
 type Service struct {
 	cache    *cache.Manager
 	registry *authenticator.Registry
+	ac       challengeAccessController
 }
 
-// NewService creates a new Challenge Service
-func NewService(cache *cache.Manager, registry *authenticator.Registry) *Service {
+// NewService creates a new Challenge Service.
+func NewService(cache *cache.Manager, registry *authenticator.Registry, ac *aegisac.Manager) *Service {
+	if ac == nil {
+		panic("challenge: accessctl manager is required")
+	}
 	return &Service{
 		cache:    cache,
 		registry: registry,
+		ac:       ac,
 	}
 }
 
 // ==================== atomic operations ====================
 
-// BuildRequired 构建前置条件（如 captcha），并设置到 Challenge 上
-// 返回 true 表示有前置条件需要满足
-func (s *Service) BuildRequired(challenge *types.Challenge) bool {
-	switch challenge.ChannelType {
-	case types.ChannelTypeEmailOTP, types.ChannelTypeSmsOTP, types.ChannelTypeTgOTP:
-		captchaConnection := string(types.ChannelTypeCaptcha)
-		a, ok := s.registry.Get(captchaConnection)
-		if !ok {
-			return false
-		}
-		cfg := a.Prepare()
-		if cfg == nil {
-			return false
-		}
-		challenge.Required = types.ChallengeRequired{
-			captchaConnection: &types.ChallengeRequiredConfig{
-				Identifier: cfg.Identifier,
-				Strategy:   cfg.Strategy,
-			},
-		}
-		return true
-	default:
-		return false
+// Probe 只读评估 Challenge 当前的失败访问控制状态（人机验证 / 锁定）。
+func (s *Service) Probe(ctx context.Context, challenge *types.Challenge) (aegisac.Decision, error) {
+	return s.ac.ProbeChallenge(ctx, challenge)
+}
+
+// RequireCaptcha 为 Challenge 挂载人机验证前置条件。
+// 若人机验证通道未注册则返回内部错误（fail-closed），避免静默跳过验证。
+func (s *Service) RequireCaptcha(challenge *types.Challenge) error {
+	captchaConnection := string(types.ChannelTypeCaptcha)
+	a, ok := s.registry.Get(captchaConnection)
+	if !ok {
+		return errs.Internal(fmt.Errorf("prerequisite authenticator %q is not registered", captchaConnection))
 	}
+	cfg := a.Prepare()
+	if cfg == nil {
+		return errs.Internal(fmt.Errorf("prerequisite authenticator %q returned nil config", captchaConnection))
+	}
+	if challenge.Required == nil {
+		challenge.Required = make(types.ChallengeRequired)
+	}
+	challenge.Required[captchaConnection] = &types.ChallengeRequiredConfig{
+		Identifier: cfg.Identifier,
+		Strategy:   cfg.Strategy,
+	}
+	return nil
+}
+
+// RecordFailure 记录一次 Challenge 验证失败并评估命中的访问控制动作。
+func (s *Service) RecordFailure(ctx context.Context, challenge *types.Challenge) (aegisac.Decision, error) {
+	return s.ac.RecordChallengeFailure(ctx, challenge)
+}
+
+// ResetFailure 在 Challenge 验证成功后重置失败计数。
+func (s *Service) ResetFailure(ctx context.Context, challenge *types.Challenge) {
+	s.ac.ResetChallengeFailure(ctx, challenge)
 }
 
 func (s *Service) Initiate(ctx context.Context, challenge *types.Challenge) error {

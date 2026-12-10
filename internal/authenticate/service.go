@@ -3,12 +3,15 @@ package authenticate
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/go-json-experiment/json"
 
 	"github.com/heliantheons/aegis/config"
 	autherrors "github.com/heliantheons/aegis/errors"
+	aegisac "github.com/heliantheons/aegis/internal/accessctl"
 	"github.com/heliantheons/aegis/internal/authenticator"
 	"github.com/heliantheons/aegis/internal/authenticator/idp"
 	"github.com/heliantheons/aegis/internal/cache"
@@ -17,14 +20,25 @@ import (
 	"github.com/heliantheons/common/logger"
 )
 
-// Service 编排认证流程，并将限流策略交给登录访问控制组件。
-type Service struct {
-	cache  *cache.Manager
-	limits *LoginAccess
+type loginAccessController interface {
+	ProbeLogin(ctx context.Context, flow *types.AuthFlow, principal string) (aegisac.Decision, error)
+	ProbeLoginInit(ctx context.Context, flow *types.AuthFlow, principal string) (aegisac.Decision, error)
+	RecordLoginFailure(ctx context.Context, flow *types.AuthFlow, principal string) (aegisac.Decision, error)
+	ResetLoginFailure(ctx context.Context, flow *types.AuthFlow, principal string)
 }
 
-func NewService(cache *cache.Manager, limits *LoginAccess) *Service {
-	return &Service{cache: cache, limits: limits}
+// Service 编排认证流程，并将限流与动态人机验证策略委托给领域访问控制管理器。
+type Service struct {
+	cache *cache.Manager
+	ac    loginAccessController
+}
+
+// NewService 创建认证编排服务。
+func NewService(cache *cache.Manager, ac *aegisac.Manager) *Service {
+	if ac == nil {
+		panic("authenticate: accessctl manager is required")
+	}
+	return &Service{cache: cache, ac: ac}
 }
 
 // ==================== AuthFlow 管理 ====================
@@ -97,12 +111,14 @@ func (s *Service) SaveFlow(ctx context.Context, flow *types.AuthFlow) error {
 
 // ==================== 认证 ====================
 
-// Authenticate 执行认证
-// 调用方需先完成 flow.SetConnection 设置当前 Connection
-// params 约定顺序：proof, principal, strategy, uid
-// remoteIP 通过 context 传递（ctxutil.WithRemoteIP）
+// Authenticate 执行认证。
+// 调用方需先完成 flow.SetConnection 设置当前 Connection。
+// params 约定顺序：proof, principal, strategy, uid；remoteIP 通过 context 传递（helpers.WithRemoteIP）。
 //
-// Strike 后置：仅在认证失败后计数，达阈值时返回 TooManyRequests error（429 + retry_after）
+// 访问控制规则：
+//   - 认证前预检账号失败状态（锁定返回 429，未完成人机验证返回 ErrCaptchaRequired）
+//   - 仅在凭证失败后计数；达人机验证阈值时挂载 captcha 前置并返回 ErrCaptchaRequired，达锁定阈值返回 429
+//   - 认证成功后重置该账号的失败计数
 func (s *Service) Authenticate(ctx context.Context, flow *types.AuthFlow, params ...any) (bool, error) {
 	if !flow.CanAuthenticate() {
 		return false, autherrors.NewFlowInvalid("flow state does not allow authentication")
@@ -113,17 +129,29 @@ func (s *Service) Authenticate(ctx context.Context, flow *types.AuthFlow, params
 		return false, autherrors.NewInvalidRequestf("unsupported connection: %s", flow.Connection)
 	}
 
+	principal := extractStringParam(params, 1)
+	trackLoginAC := auth.ConnectionType() == types.ConnTypeIDP && strings.TrimSpace(principal) != ""
+	if trackLoginAC {
+		if err := s.checkLoginProbe(ctx, flow, principal); err != nil {
+			return false, err
+		}
+	}
+
 	success, err := auth.Authenticate(ctx, flow, params...)
 	if err != nil && !autherrors.Is(err, autherrors.CodeInvalidCredentials) && !autherrors.Is(err, autherrors.CodeInvalidToken) {
 		return false, err
 	}
 	if success && err == nil {
+		if trackLoginAC {
+			s.ac.ResetLoginFailure(ctx, flow, principal)
+		}
 		logger.Infof("[Authenticate] 认证成功 - FlowID: %s, Connection: %s", flow.ID, flow.Connection)
 		return true, nil
 	}
-	principal := extractStringParam(params, 1)
-	if limitErr := s.limits.recordFailure(ctx, flow, principal); limitErr != nil {
-		return false, limitErr
+	if trackLoginAC {
+		if acErr := s.handleLoginFailure(ctx, flow, principal); acErr != nil {
+			return false, acErr
+		}
 	}
 	return false, err
 }
@@ -146,6 +174,12 @@ func (s *Service) SetConnections(idpConfigs []*models.ApplicationIDPConfig) map[
 		collectReferences(cfg, referencedSet)
 	}
 
+	// 若已注册全局人机验证通道，始终纳入 ConnectionMap，供动态访问控制按需下发 actions=captcha 时使用
+	// （未加入具体 IDP 的 Require 前不会强制触发前置验证）。
+	if authenticator.GlobalRegistry().Has(types.ConnCaptcha) {
+		referencedSet[types.ConnCaptcha] = true
+	}
+
 	// 将被引用的 Required/Delegated connections 也加入 ConnectionMap
 	s.addReferencedConnections(result, referencedSet)
 	return result
@@ -161,9 +195,48 @@ func (s *Service) ConsumeOAuthTransaction(ctx context.Context, state string) (*i
 	return s.cache.ConsumeOAuthTransaction(ctx, state)
 }
 
-// ProbePasswordLogin 在初始化密码认证前检查失败锁定与账号/IP 请求频率。
+// ProbePasswordLogin 在初始化密码认证前检查失败状态（人机验证 / 锁定）与账号/IP 请求频率。
 func (s *Service) ProbePasswordLogin(ctx context.Context, flow *types.AuthFlow, principal string) error {
-	return s.limits.probePasswordLogin(ctx, flow, principal)
+	decision, err := s.ac.ProbeLoginInit(ctx, flow, principal)
+	if err != nil {
+		return err
+	}
+	if decision.Has(aegisac.RateLimited) {
+		return autherrors.NewTooManyRequests(decision.RetryAfter)
+	}
+	if decision.Has(aegisac.Captcha) {
+		requireCaptchaOnFlow(flow)
+		return aegisac.ErrCaptchaRequired
+	}
+	return nil
+}
+
+func (s *Service) checkLoginProbe(ctx context.Context, flow *types.AuthFlow, principal string) error {
+	decision, err := s.ac.ProbeLogin(ctx, flow, principal)
+	if err != nil {
+		return err
+	}
+	if decision.Has(aegisac.RateLimited) {
+		return autherrors.NewTooManyRequests(decision.RetryAfter)
+	}
+	if decision.Has(aegisac.Captcha) && requireCaptchaOnFlow(flow) {
+		return aegisac.ErrCaptchaRequired
+	}
+	return nil
+}
+
+func (s *Service) handleLoginFailure(ctx context.Context, flow *types.AuthFlow, principal string) error {
+	decision, err := s.ac.RecordLoginFailure(ctx, flow, principal)
+	if err != nil {
+		return err
+	}
+	if decision.Has(aegisac.RateLimited) {
+		return autherrors.NewTooManyRequests(decision.RetryAfter)
+	}
+	if decision.Has(aegisac.Captcha) && requireCaptchaOnFlow(flow) {
+		return aegisac.ErrCaptchaRequired
+	}
+	return nil
 }
 
 // buildConnectionConfig 构建单个 IDP 的 ConnectionConfig（合并应用级配置）
@@ -200,6 +273,38 @@ func (s *Service) addReferencedConnections(result map[string]*types.ConnectionCo
 			}
 		}
 	}
+}
+
+// requireCaptchaOnFlow 为当前连接动态挂载（或重置）人机验证前置条件。
+// 返回 false 表示当前连接不走 strategy/require 流程，无法通过 actions=captcha 引导前端。
+func requireCaptchaOnFlow(flow *types.AuthFlow) bool {
+	connCfg := flow.GetCurrentConnConfig()
+	if connCfg == nil || !connCfg.ContainsStrategy(flow.GetExtra(types.ExtraKeyStrategy)) {
+		return false
+	}
+	if !slices.Contains(connCfg.Require, types.ConnCaptcha) {
+		connCfg.Require = append(connCfg.Require, types.ConnCaptcha)
+	}
+	if flow.ConnectionMap == nil {
+		flow.ConnectionMap = make(map[string]*types.ConnectionConfig)
+	}
+	if captchaCfg, ok := flow.ConnectionMap[types.ConnCaptcha]; ok && captchaCfg != nil {
+		captchaCfg.Verified = false
+		return true
+	}
+	if auth, ok := authenticator.GlobalRegistry().Get(types.ConnCaptcha); ok {
+		if cfg := auth.Prepare(); cfg != nil {
+			cfg.Verified = false
+			flow.ConnectionMap[types.ConnCaptcha] = cfg
+			return true
+		}
+	}
+	flow.ConnectionMap[types.ConnCaptcha] = &types.ConnectionConfig{
+		Type:       types.ConnTypeVChan,
+		Connection: types.ConnCaptcha,
+		Verified:   false,
+	}
+	return true
 }
 
 // extractStringParam 安全地从 params 切片中提取 string 类型参数

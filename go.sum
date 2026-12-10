@@ -108,8 +108,8 @@ github.com/heliantheons/aegis-go/service v0.0.4 h1:AgLqp9i9PFVw0VurFYr28plI+++fG
 github.com/heliantheons/aegis-go/service v0.0.4/go.mod h1:fURElPSQszC5BPx5L/FEmdNXnFCYvQ76oZyCQPAPvH8=
 github.com/heliantheons/aegis-go/utilities v0.0.5 h1:6g8Fo5XhfNmpC7Oxv9j0wRmXoI2I0ETgNNAafITdb3I=
 github.com/heliantheons/aegis-go/utilities v0.0.5/go.mod h1:8a5JROm/8c7u0HNNR6KMVaP1LPMwhkg6j8hXfltqfqY=
-github.com/heliantheons/common v0.0.9 h1:LEMfOY5RDApcAIEBysEvkUNQEEZU9Y2l0rkSzIQrEAg=
-github.com/heliantheons/common v0.0.9/go.mod h1:93nTW9mMxeBAwQ/NT6/uvGTZ1XaQGqAcAWj9ICB69tM=
+github.com/heliantheons/common v0.0.10 h1:PiNEKrPsJ9rycr+p+O7KNDxh/cVRV/TRw/MhJIR9XNg=
+github.com/heliantheons/common v0.0.10/go.mod h1:93nTW9mMxeBAwQ/NT6/uvGTZ1XaQGqAcAWj9ICB69tM=
 github.com/heliantheons/common/crypto/asymmetric v0.1.0 h1:2splEDeDy7nFu538l/ILvM1Am8Im5Nnj/4ELOl+xOUI=
 github.com/heliantheons/common/crypto/asymmetric v0.1.0/go.mod h1:aQRxKAdlhxNDxX4gz7PltVwIROWWtM1EMwG/YOsbZSI=
 github.com/heliantheons/common/crypto/kdf v0.1.0 h1:KBnbLJszxnY+pUUUDhQkwOadb4EFX2wc0L9kY5rCiyg=

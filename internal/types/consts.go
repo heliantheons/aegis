@@ -38,15 +38,15 @@ const (
 	ChallengeDataOptions = "options"  // WebAuthn public key options
 )
 
-// ==================== Rate Limit Key 前缀 ====================
+// ==================== Access Control Key 前缀 ====================
 
 const (
-	RateLimitKeyPrefixCreate      = "rl:create:"        // Challenge 创建频率（channel 维度）
-	RateLimitKeyPrefixCreateIP    = "rl:create:ip:"     // Challenge 创建频率（IP 维度）
-	RateLimitKeyPrefixVerifyFail  = "rl:vfail:"         // 验证错误计数（channel 维度）
-	RateLimitKeyPrefixLoginFail   = "rl:login:"         // 登录失败计数
-	RateLimitKeyPrefixLoginInit   = "rl:login:init:"    // KE1 请求频率（应用/账号维度）
-	RateLimitKeyPrefixLoginInitIP = "rl:login:init:ip:" // KE1 请求频率（IP 维度）
+	ACKeyPrefixLoginFail     = "ac:login:fail:" // 登录失败计数（应用/连接/账号维度）
+	ACKeyPrefixLoginRate     = "ac:login:rate:" // 登录请求频率（应用/连接/账号维度）
+	ACKeyPrefixLoginIP       = "ac:login:ip:"   // 登录请求频率（IP 维度）
+	ACKeyPrefixChallengeFail = "ac:ch:fail:"    // Challenge 验证失败计数（channel 维度）
+	ACKeyPrefixChallengeRate = "ac:ch:rate:"    // Challenge 创建频率（channel 维度）
+	ACKeyPrefixChallengeIP   = "ac:ch:ip:"      // Challenge 创建频率（IP 维度）
 )
 
 // ==================== Subject Type ====================

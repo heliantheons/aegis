@@ -10,6 +10,7 @@ import (
 
 	"github.com/heliantheons/aegis/config"
 	autherrors "github.com/heliantheons/aegis/errors"
+	aegisac "github.com/heliantheons/aegis/internal/accessctl"
 	"github.com/heliantheons/aegis/internal/authenticator/idp"
 	"github.com/heliantheons/aegis/internal/token"
 	"github.com/heliantheons/aegis/internal/types"
@@ -135,6 +136,9 @@ func (h *Handler) authenticateFlow(ctx context.Context, flow *types.AuthFlow, re
 			return false, nil
 		}
 		passed, err := h.authenticateSvc.Authenticate(ctx, flow, req.Proof, req.Principal, req.Strategy, req.UID)
+		if errors.Is(err, aegisac.ErrCaptchaRequired) {
+			return false, nil
+		}
 		if err != nil {
 			return false, err
 		}

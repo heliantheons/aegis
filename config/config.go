@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"strings"
 	"time"
@@ -412,24 +413,41 @@ func GetChallengeBusinessExpiresIn() time.Duration {
 	return DefaultChallengeBusinessExpiresIn
 }
 
-// ==================== Challenge 限流配置 ====================
+// ==================== Access Control 配置 ====================
 
-// GetRateLimitDefaultLimits 获取 channel 维度的默认限流配置
-func GetRateLimitDefaultLimits() map[string]int {
-	raw := Cfg().GetStringMap("aegis.challenge.rate-limit.default-limits")
-	if len(raw) == 0 {
-		return map[string]int{"1m": 1, "1h": 10, "24h": 20}
-	}
-	return parseIntMap(raw)
+// AccessCtl 作用域常量。
+const (
+	ACScopeLogin     = "login"
+	ACScopeChallenge = "challenge"
+)
+
+// AccessCtl 默认值。
+const (
+	DefaultACWindow  = 30 * time.Minute
+	DefaultACCaptcha = 3 // 失败达到 3 次触发人机验证（0=始终触发，<0=禁用）
+	DefaultACLock    = 5 // 失败达到 5 次触发限流锁定（<=0=禁用）
+)
+
+// AccessCtlRule 描述一个访问控制作用域（或特定目标覆盖）的完整策略配置。
+type AccessCtlRule struct {
+	Window  time.Duration  // 失败计数统计窗口
+	Captcha int            // 触发人机验证的失败次数阈值（0=始终触发，<0=禁用）
+	Lock    int            // 触发限流锁定的失败次数阈值（<=0=禁用）
+	Rate    map[string]int // 主体维度请求频率限制（如账号 / channel）
+	IP      map[string]int // 客户端 IP 维度请求频率限制
 }
 
-// GetRateLimitIPLimits 获取 IP 维度的默认限流配置
-func GetRateLimitIPLimits() map[string]int {
-	raw := Cfg().GetStringMap("aegis.challenge.rate-limit.ip-limits")
-	if len(raw) == 0 {
-		return map[string]int{"1m": 5, "1h": 50}
+// GetAccessCtlRule 读取访问控制策略，优先级：ac.<scope>.<target>.<field> → ac.<scope>.<field> → 内置默认值。
+func GetAccessCtlRule(scope, target string) AccessCtlRule {
+	cfg := Cfg()
+	def := defaultAccessCtlRule(scope, target)
+	return AccessCtlRule{
+		Window:  getACDuration(cfg, scope, target, "window", def.Window),
+		Captcha: getACInt(cfg, scope, target, "captcha", def.Captcha),
+		Lock:    getACInt(cfg, scope, target, "lock", def.Lock),
+		Rate:    getACLimits(cfg, scope, target, "rate", def.Rate),
+		IP:      getACLimits(cfg, scope, target, "ip", def.IP),
 	}
-	return parseIntMap(raw)
 }
 
 // GetRetryAfterFromLimits 从限流配置中提取最小窗口时间作为 retry_after
@@ -452,95 +470,84 @@ func GetRetryAfterFromLimits(limits map[string]int) int {
 	return minSeconds
 }
 
-// ==================== Access Control 配置 ====================
-
-// AC 默认值
-const (
-	DefaultACThreshold  = 5 // 全局默认：验证失败 5 次触发限流
-	DefaultACFailWindow = 30 * time.Minute
-)
-
-// GetACThreshold 获取指定 channelType 的限流阈值
-// 优先读 aegis.challenge.access-control.{channelType}.captcha-threshold
-// 回退到 aegis.challenge.access-control.captcha-threshold
-// 再回退到默认值 5（0 = 始终限流）
-func GetACThreshold(channelType string) int {
-	cfg := Cfg()
-	perType := cfg.GetInt("aegis.challenge.access-control." + channelType + ".captcha-threshold")
-	if perType > 0 || cfg.IsSet("aegis.challenge.access-control."+channelType+".captcha-threshold") {
-		return perType
+func defaultAccessCtlRule(scope, target string) AccessCtlRule {
+	switch scope {
+	case ACScopeLogin:
+		return AccessCtlRule{
+			Window:  DefaultACWindow,
+			Captcha: DefaultACCaptcha,
+			Lock:    DefaultACLock,
+			Rate:    map[string]int{"1m": 10, "1h": 60},
+			IP:      map[string]int{"1m": 30, "1h": 300},
+		}
+	case ACScopeChallenge:
+		captcha := DefaultACCaptcha
+		switch target {
+		case "email-code", "sms-code", "tg-code":
+			captcha = 0
+		}
+		return AccessCtlRule{
+			Window:  DefaultACWindow,
+			Captcha: captcha,
+			Lock:    DefaultACLock,
+			Rate:    map[string]int{"1m": 1, "1h": 10, "24h": 20},
+			IP:      map[string]int{"1m": 5, "1h": 50},
+		}
+	default:
+		return AccessCtlRule{
+			Window:  DefaultACWindow,
+			Captcha: DefaultACCaptcha,
+			Lock:    DefaultACLock,
+		}
 	}
-	global := cfg.GetInt("aegis.challenge.access-control.captcha-threshold")
-	if global > 0 || cfg.IsSet("aegis.challenge.access-control.captcha-threshold") {
-		return global
-	}
-	return DefaultACThreshold
 }
 
-// GetACFailWindow 获取指定 channelType 的失败统计窗口
-func GetACFailWindow(channelType string) time.Duration {
-	cfg := Cfg()
-	if v := cfg.GetDuration("aegis.challenge.access-control." + channelType + ".fail-window"); v > 0 {
+func getACDuration(cfg *baseconfig.Cfg, scope, target, field string, fallback time.Duration) time.Duration {
+	if target != "" {
+		if v := cfg.GetDuration("ac." + scope + "." + target + "." + field); v > 0 {
+			return v
+		}
+	}
+	if v := cfg.GetDuration("ac." + scope + "." + field); v > 0 {
 		return v
 	}
-	if v := cfg.GetDuration("aegis.challenge.access-control.fail-window"); v > 0 {
-		return v
-	}
-	return DefaultACFailWindow
+	return fallback
 }
 
-// ==================== Login Access Control 配置 ====================
-
-// Login AC 默认值
-const (
-	DefaultLoginACThreshold  = 5                // 登录默认：验证失败 5 次触发限流
-	DefaultLoginACFailWindow = 30 * time.Minute // 登录默认：30 分钟窗口
-)
-
-// GetLoginInitiateLimits 获取密码 KE1 初始化的账号请求速率限制。
-func GetLoginInitiateLimits() map[string]int {
-	raw := Cfg().GetStringMap("aegis.login.rate-limit.account-limits")
-	if len(raw) == 0 {
-		return map[string]int{"1m": 10, "1h": 60}
+func getACInt(cfg *baseconfig.Cfg, scope, target, field string, fallback int) int {
+	if target != "" {
+		key := "ac." + scope + "." + target + "." + field
+		if cfg.IsSet(key) {
+			return cfg.GetInt(key)
+		}
 	}
-	return parseIntMap(raw)
+	key := "ac." + scope + "." + field
+	if cfg.IsSet(key) {
+		return cfg.GetInt(key)
+	}
+	return fallback
 }
 
-// GetLoginInitiateIPLimits 获取密码 KE1 初始化的 IP 请求速率限制。
-func GetLoginInitiateIPLimits() map[string]int {
-	raw := Cfg().GetStringMap("aegis.login.rate-limit.ip-limits")
-	if len(raw) == 0 {
-		return map[string]int{"1m": 30, "1h": 300}
+func getACLimits(cfg *baseconfig.Cfg, scope, target, field string, fallback map[string]int) map[string]int {
+	if target != "" {
+		if m := getStringIntMap(cfg, "ac."+scope+"."+target+"."+field); len(m) > 0 {
+			return m
+		}
 	}
-	return parseIntMap(raw)
+	if m := getStringIntMap(cfg, "ac."+scope+"."+field); len(m) > 0 {
+		return m
+	}
+	return maps.Clone(fallback)
 }
 
-// GetLoginACThreshold 获取登录的限流阈值
-// 优先读 aegis.login.access-control.{connection}.captcha-threshold
-// 回退到 aegis.login.access-control.captcha-threshold
-func GetLoginACThreshold(connection string) int {
-	cfg := Cfg()
-	perConn := cfg.GetInt("aegis.login.access-control." + connection + ".captcha-threshold")
-	if perConn > 0 || cfg.IsSet("aegis.login.access-control."+connection+".captcha-threshold") {
-		return perConn
+func getStringIntMap(cfg *baseconfig.Cfg, key string) map[string]int {
+	if raw := cfg.GetStringMap(key); len(raw) > 0 {
+		return parseIntMap(raw)
 	}
-	global := cfg.GetInt("aegis.login.access-control.captcha-threshold")
-	if global > 0 || cfg.IsSet("aegis.login.access-control.captcha-threshold") {
-		return global
+	if m, ok := cfg.Get(key).(map[string]int); ok && len(m) > 0 {
+		return maps.Clone(m)
 	}
-	return DefaultLoginACThreshold
-}
-
-// GetLoginACFailWindow 获取登录的失败统计窗口
-func GetLoginACFailWindow(connection string) time.Duration {
-	cfg := Cfg()
-	if v := cfg.GetDuration("aegis.login.access-control." + connection + ".fail-window"); v > 0 {
-		return v
-	}
-	if v := cfg.GetDuration("aegis.login.access-control.fail-window"); v > 0 {
-		return v
-	}
-	return DefaultLoginACFailWindow
+	return nil
 }
 
 // ==================== SSO 配置 ====================
