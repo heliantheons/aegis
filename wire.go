@@ -11,6 +11,7 @@ import (
 	tokendef "github.com/heliantheons/aegis-go/utilities/token"
 	"github.com/heliantheons/aegis/auth"
 	"github.com/heliantheons/aegis/config"
+	aegisac "github.com/heliantheons/aegis/internal/accessctl"
 	"github.com/heliantheons/aegis/internal/authenticate"
 	"github.com/heliantheons/aegis/internal/authenticator"
 	"github.com/heliantheons/aegis/internal/authenticator/captcha"
@@ -37,13 +38,11 @@ import (
 	"github.com/heliantheons/aegis/internal/user"
 	"github.com/heliantheons/aegis/profile"
 	"github.com/heliantheons/aegis/rpc/hermes"
-	"github.com/heliantheons/common/accessctl"
 	"github.com/heliantheons/common/async"
 	"github.com/heliantheons/common/crypto/asymmetric"
 	commoneventing "github.com/heliantheons/common/eventing"
 	"github.com/heliantheons/common/logger"
 	"github.com/heliantheons/common/mail"
-	"github.com/heliantheons/common/throttle"
 )
 
 func initializeAegis(hermesClient *hermes.Client, cacheManager *cache.Manager) (*auth.Handler, error) {
@@ -70,8 +69,7 @@ func initializeAegis(hermesClient *hermes.Client, cacheManager *cache.Manager) (
 		return nil, err
 	}
 
-	throttler := throttle.NewThrottler(cacheManager.Redis())
-	ac := accessctl.NewManager(throttler)
+	ac := aegisac.NewManager(cacheManager.Redis())
 	logger.Info("[Auth] 访问控制管理器初始化完成")
 
 	mfaSvc := internalmfa.NewService(hermesClient, cacheManager, webauthnSvc)
@@ -87,7 +85,7 @@ func initializeAegis(hermesClient *hermes.Client, cacheManager *cache.Manager) (
 	userService := user.NewService(cacheManager, hermesClient)
 	authenticateSvc := authenticate.NewService(cacheManager, ac)
 	authorizeSvc := authorize.NewService(cacheManager, hermesClient, userService, tokenSvc, pool, 5*time.Minute)
-	challengeSvc := challenge.NewService(cacheManager, registry)
+	challengeSvc := challenge.NewService(cacheManager, registry, ac)
 	profileHandler := profile.NewHandler(hermesClient, mfaSvc)
 
 	eventPublisher, err := initEventPublisher(pool, tokenSvc)
@@ -197,7 +195,7 @@ func initProviders(cacheManager *cache.Manager, hermesClient *hermes.Client) (*w
 }
 
 // initRegistry 初始化全局 Registry（注册胶水层 Authenticator）
-func initRegistry(hermesClient *hermes.Client, cacheManager *cache.Manager, emailSender factor.EmailSender, totpVerifier factor.TOTPVerifier, webauthnSvc *webauthn.Service, captchaVerifier captcha.Verifier, ac *accessctl.Manager, tokenVerifier authenticate.ChallengeTokenVerifier) *authenticator.Registry {
+func initRegistry(hermesClient *hermes.Client, cacheManager *cache.Manager, emailSender factor.EmailSender, totpVerifier factor.TOTPVerifier, webauthnSvc *webauthn.Service, captchaVerifier captcha.Verifier, ac *aegisac.Manager, tokenVerifier authenticate.ChallengeTokenVerifier) *authenticator.Registry {
 	registry := authenticator.NewRegistry()
 
 	// ==================== IDP Authenticators ====================

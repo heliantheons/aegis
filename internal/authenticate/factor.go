@@ -8,10 +8,10 @@ import (
 	tokendef "github.com/heliantheons/aegis-go/utilities/token"
 	"github.com/heliantheons/aegis/config"
 	autherrors "github.com/heliantheons/aegis/errors"
+	aegisac "github.com/heliantheons/aegis/internal/accessctl"
 	"github.com/heliantheons/aegis/internal/authenticator"
 	"github.com/heliantheons/aegis/internal/authenticator/factor"
 	"github.com/heliantheons/aegis/internal/types"
-	"github.com/heliantheons/common/accessctl"
 	"github.com/heliantheons/common/errs"
 	"github.com/heliantheons/common/logger"
 )
@@ -33,12 +33,15 @@ var (
 // Challenge 阶段（Initiate / Verify）：委托 provider 处理。
 type FactorAuthenticator struct {
 	provider      factor.Provider
-	ac            *accessctl.Manager
+	ac            *aegisac.Manager
 	tokenVerifier ChallengeTokenVerifier
 }
 
 // NewFactorAuthenticator 创建认证因子认证器
-func NewFactorAuthenticator(provider factor.Provider, ac *accessctl.Manager, tokenVerifier ChallengeTokenVerifier) *FactorAuthenticator {
+func NewFactorAuthenticator(provider factor.Provider, ac *aegisac.Manager, tokenVerifier ChallengeTokenVerifier) *FactorAuthenticator {
+	if ac == nil {
+		panic("authenticate: factor authenticator requires accessctl manager")
+	}
 	return &FactorAuthenticator{
 		provider:      provider,
 		ac:            ac,
@@ -146,25 +149,20 @@ func (a *FactorAuthenticator) Verify(ctx context.Context, challenge *types.Chall
 	return a.provider.Verify(ctx, challenge, proof)
 }
 
-// probeRate 检查限流（IP + Channel 维度），结果写入 challenge.RetryAfter
+// probeRate 检查并记录限流（IP + Channel 维度），结果写入 challenge.RetryAfter。
 func (a *FactorAuthenticator) probeRate(ctx context.Context, challenge *types.Challenge) error {
-	if ip := challenge.IP; ip != "" {
-		ipKey := types.RateLimitKeyPrefixCreateIP + ip
-		ipPolicy := accessctl.NewPolicy(ipKey).RateLimits(config.GetRateLimitIPLimits())
-		if waitSeconds := a.ac.ProbeRate(ctx, ipPolicy); waitSeconds > 0 {
-			return autherrors.NewTooManyRequests(waitSeconds)
-		}
+	decision, err := a.ac.ProbeChallengeCreate(ctx, challenge)
+	if err != nil {
+		return err
 	}
-
-	if len(challenge.Limits) > 0 {
-		channelKey := types.RateLimitKeyPrefixCreate + challenge.Audience + ":" + challenge.Type + ":" + challenge.Channel
-		policy := accessctl.NewPolicy(channelKey).RateLimits(challenge.Limits)
-		if waitSeconds := a.ac.ProbeRate(ctx, policy); waitSeconds > 0 {
-			return autherrors.NewTooManyRequests(waitSeconds)
-		}
+	if decision.Has(aegisac.RateLimited) {
+		return autherrors.NewTooManyRequests(decision.RetryAfter)
 	}
-
-	challenge.RetryAfter = config.GetRetryAfterFromLimits(challenge.Limits)
+	limits := challenge.Limits
+	if len(limits) == 0 {
+		limits = config.GetAccessCtlRule(config.ACScopeChallenge, string(challenge.ChannelType)).Rate
+	}
+	challenge.RetryAfter = config.GetRetryAfterFromLimits(limits)
 	return nil
 }
 

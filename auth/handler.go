@@ -17,6 +17,7 @@ import (
 	pkgtoken "github.com/heliantheons/aegis-go/utilities/token"
 	"github.com/heliantheons/aegis/config"
 	autherrors "github.com/heliantheons/aegis/errors"
+	aegisac "github.com/heliantheons/aegis/internal/accessctl"
 	"github.com/heliantheons/aegis/internal/authenticate"
 	"github.com/heliantheons/aegis/internal/authenticator"
 	"github.com/heliantheons/aegis/internal/authenticator/idp"
@@ -292,6 +293,10 @@ func (h *Handler) IDPs(c *gin.Context) {
 		return
 	}
 	initiation, providerURL, err := h.initiateIDP(ctx, flow, &req)
+	if errors.Is(err, aegisac.ErrCaptchaRequired) {
+		h.respondFlow(c, flow, false)
+		return
+	}
 	if err != nil {
 		h.errorResponse(c, err)
 		return
@@ -393,8 +398,21 @@ func (h *Handler) InitiateChallenge(c *gin.Context) {
 	// 2. 创建 Challenge（携带 Limits 和 IP）
 	ch := req.NewChallenge(setting, c.ClientIP())
 
-	// 3. 构建前置条件（如 captcha）
-	if h.challengeSvc.BuildRequired(ch) {
+	// 3. 访问控制预检（锁定返回 429，命中人机验证则挂载 captcha 前置条件）
+	decision, err := h.challengeSvc.Probe(ctx, ch)
+	if err != nil {
+		h.errorResponse(c, err)
+		return
+	}
+	if decision.Has(aegisac.RateLimited) {
+		h.errorResponse(c, autherrors.NewTooManyRequests(decision.RetryAfter))
+		return
+	}
+	if decision.Has(aegisac.Captcha) {
+		if err := h.challengeSvc.RequireCaptcha(ch); err != nil {
+			h.errorResponse(c, err)
+			return
+		}
 		if err := h.challengeSvc.Save(ctx, ch); err != nil {
 			h.errorResponse(c, err)
 			return
@@ -1114,6 +1132,16 @@ func (h *Handler) handlePrerequisiteVerification(c *gin.Context, ctx context.Con
 }
 
 func (h *Handler) handleMainVerification(c *gin.Context, ctx context.Context, ch *types.Challenge, req *challenge.VerifyRequest) {
+	decision, err := h.challengeSvc.Probe(ctx, ch)
+	if err != nil {
+		h.errorResponse(c, err)
+		return
+	}
+	if decision.Has(aegisac.RateLimited) {
+		h.errorResponse(c, autherrors.NewTooManyRequests(decision.RetryAfter))
+		return
+	}
+
 	verified, err := h.challengeSvc.Verify(ctx, ch, req)
 	if err != nil {
 		h.eventPublisher().PublishChallengeFailed(ctx, ch, c.ClientIP(), "verify_error")
@@ -1123,9 +1151,20 @@ func (h *Handler) handleMainVerification(c *gin.Context, ctx context.Context, ch
 
 	if !verified {
 		h.eventPublisher().PublishChallengeFailed(ctx, ch, c.ClientIP(), "invalid_proof")
+		failDecision, strikeErr := h.challengeSvc.RecordFailure(ctx, ch)
+		if strikeErr != nil {
+			h.errorResponse(c, strikeErr)
+			return
+		}
+		if failDecision.Has(aegisac.RateLimited) {
+			h.errorResponse(c, autherrors.NewTooManyRequests(failDecision.RetryAfter))
+			return
+		}
 		h.errorResponse(c, autherrors.NewInvalidRequest("verification failed"))
 		return
 	}
+
+	h.challengeSvc.ResetFailure(ctx, ch)
 
 	if ch.Channel == "" {
 		h.errorResponse(c, errs.Internal(errors.New("challenge subject is empty")))
