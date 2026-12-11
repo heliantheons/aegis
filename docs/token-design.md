@@ -444,7 +444,7 @@ d. 匹配成功 → ParseV4Public 验签
 | `GET /jwks` | 返回当前及轮换中的 RSA 公钥 JWK，不返回私钥 |
 | `GET /authorize`（Pallas SPA） | 标准浏览器授权入口，接收 OIDC query 参数后通过 AJAX 调用 `POST /api/authorize`，按 300 `Location` 切路由或回跳客户端，并在失败时展示前端错误页 |
 | `POST /api/authorize` | Aegis 唯一授权 API，读取 JSON 或 URL-encoded form body，返回 HTTP 300 + `Location` 或 JSON 错误；沿用可信登录前端的 CORS 和 Cookie 来源防护 |
-| `POST /api/token` | 接收标准 form 授权码和刷新请求；保留已有多 audience 扩展 |
+| `POST /api/token` | 接收标准 form 授权码和刷新请求；刷新时按 `refresh_token` 记录的 scope 签发新 `access_token`，当 scope 含 `openid` 时按 OIDC 12.2 同步签发新 `id_token`；保留已有多 audience 扩展 |
 
 未指定 audience 的标准登录请求使用 `oidc.default-audience`（默认 Iris）；仍执行现有应用服务关系校验。用户资料读取统一复用现有 `GET /api/profile`（Iris Bearer Token），不单独维护 `/userinfo` 端点。
 
