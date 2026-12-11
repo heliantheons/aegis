@@ -217,7 +217,13 @@ func TestIDPsReturnsJSONLocationWithout300Redirect(t *testing.T) {
 	c, _ := gin.CreateTestContext(recorder)
 	c.Request = httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/idps", strings.NewReader(`{"connection":"google"}`))
 	c.Request.Header.Set("Content-Type", "application/json")
-	c.Request.AddCookie(&http.Cookie{Name: AuthSessionCookie, Value: flow.ID})
+	c.Request.AddCookie(&http.Cookie{
+		Name:     AuthSessionCookie,
+		Value:    flow.ID,
+		Secure:   true,
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+	})
 
 	h.IDPs(c)
 
