@@ -56,6 +56,20 @@ func (r *profileUserRegistry) Invoke(_ context.Context, method string, request, 
 	return nil
 }
 
+type noopPasswordService struct{}
+
+func (noopPasswordService) BeginRegistration(context.Context, string, string) (string, string, error) {
+	return "", "", nil
+}
+
+func (noopPasswordService) FinishRegistration(context.Context, string, string) (string, error) {
+	return "", nil
+}
+
+func (noopPasswordService) HasPassword(context.Context, string) (bool, error) {
+	return false, nil
+}
+
 func TestProfileUsesIrisTokenAndCurrentUser(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	publicKey, privateKey, err := ed25519.GenerateKey(rand.Reader)
@@ -81,7 +95,7 @@ func TestProfileUsesIrisTokenAndCurrentUser(t *testing.T) {
 		t.Fatal(err)
 	}
 	registry := &profileUserRegistry{}
-	profileHandler := profile.NewHandler(hermes.New(registry), nil)
+	profileHandler := profile.NewHandler(hermes.New(registry), nil, noopPasswordService{}, nil, nil, "iris")
 	handler := auth.NewHandler(nil, nil, nil, nil, nil, nil, profileHandler, nil)
 	router := gin.New()
 	if err := registerAccountRoutes(router.Group("/api"), handler, "iris"); err != nil {

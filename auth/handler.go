@@ -264,10 +264,6 @@ func (h *Handler) Login(c *gin.Context) {
 
 // --- IDP authentication entry ---
 
-type idpInitiator interface {
-	Initiate(ctx context.Context, initiation *idp.InitiateContext, strategy string) (*idp.InitiateResponse, error)
-}
-
 // IDPs POST /api/idps
 func (h *Handler) IDPs(c *gin.Context) {
 	var req IDPInitiateRequest
@@ -292,7 +288,7 @@ func (h *Handler) IDPs(c *gin.Context) {
 		h.respondFlow(c, flow, false)
 		return
 	}
-	initiation, err := h.initiateIDP(ctx, flow, &req)
+	resp, err := h.authenticateSvc.Initiate(ctx, flow, req.Strategy, req.Params)
 	if errors.Is(err, aegisac.ErrCaptchaRequired) {
 		h.respondFlow(c, flow, false)
 		return
@@ -301,7 +297,11 @@ func (h *Handler) IDPs(c *gin.Context) {
 		h.errorResponse(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, initiation)
+	c.JSON(http.StatusOK, &IDPInitiateResponse{
+		Connection: req.Connection,
+		Location:   resp.Location,
+		Options:    resp.Options,
+	})
 }
 
 // OAuthCallback 消费一次性上游交易并推进认证流程。
@@ -1203,18 +1203,6 @@ func (h *Handler) saveFlow(ctx context.Context, flow *types.AuthFlow) {
 	}
 }
 
-func (h *Handler) idpInitiator(connection string) (idpInitiator, error) {
-	auth, ok := authenticator.GlobalRegistry().Get(connection)
-	if !ok {
-		return nil, autherrors.NewInvalidRequestf("connection %s is not configured", connection)
-	}
-	initiator, ok := auth.(idpInitiator)
-	if !ok {
-		return nil, autherrors.NewInvalidRequestf("connection %s does not support idp initiate", connection)
-	}
-	return initiator, nil
-}
-
 func ensureIDPEnabled(flow *types.AuthFlow, connection string) error {
 	cfg := flow.ConnectionMap[connection]
 	if cfg == nil || cfg.Type != types.ConnTypeIDP {
@@ -1637,54 +1625,6 @@ func actionRedirect(c *gin.Context, location string) {
 // the browser itself rather than interpreted by Pallas.
 func browserRedirect(c *gin.Context, location string) {
 	c.Redirect(http.StatusSeeOther, location)
-}
-
-// validateOAuthAuthorizationURL prevents a provider implementation or future
-// configuration change from turning the 300 Location response into an open
-// redirect. Upstream hosts are deliberately fixed per connection.
-func validateOAuthAuthorizationURL(connection, rawURL string, transaction *idp.OAuthTransaction) error {
-	if transaction == nil {
-		return errors.New("oauth transaction is missing")
-	}
-	u, err := url.Parse(rawURL)
-	if err != nil || u.Scheme != "https" || u.User != nil || u.Fragment != "" {
-		return errors.New("invalid oauth authorization URL")
-	}
-
-	if err := validateOAuthProviderEndpoint(connection, u); err != nil {
-		return err
-	}
-
-	query := u.Query()
-	if !oauthAuthorizationQueryMatches(query, transaction) {
-		return errors.New("oauth authorization URL does not match transaction")
-	}
-	return nil
-}
-
-func validateOAuthProviderEndpoint(connection string, u *url.URL) error {
-	switch connection {
-	case idp.TypeGoogle:
-		if u.Host != "accounts.google.com" || u.Path != "/o/oauth2/v2/auth" {
-			return errors.New("unexpected google authorization endpoint")
-		}
-	case idp.TypeGithub:
-		if u.Host != "github.com" || u.Path != "/login/oauth/authorize" {
-			return errors.New("unexpected github authorization endpoint")
-		}
-	default:
-		return errors.New("unsupported oauth connection")
-	}
-	return nil
-}
-
-func oauthAuthorizationQueryMatches(query url.Values, transaction *idp.OAuthTransaction) bool {
-	return query.Get("state") == transaction.State &&
-		query.Get("redirect_uri") == transaction.RedirectURI &&
-		query.Get("code_challenge") == transaction.CodeChallenge &&
-		query.Get("code_challenge_method") == "S256" &&
-		query.Get("response_type") == "code" &&
-		query.Get("client_id") != ""
 }
 
 func oauthErrorURL(code string) string {

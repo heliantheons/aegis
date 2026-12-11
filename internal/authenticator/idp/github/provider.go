@@ -11,6 +11,7 @@ import (
 
 	"github.com/tidwall/gjson"
 
+	"github.com/heliantheons/aegis/config"
 	"github.com/heliantheons/aegis/internal/authenticator/idp"
 	"github.com/heliantheons/aegis/internal/cache"
 	"github.com/heliantheons/aegis/internal/types"
@@ -80,25 +81,32 @@ func (p *Provider) Login(ctx context.Context, proof string, params ...any) (*mod
 	return p.getUserInfo(ctx, accessToken)
 }
 
-// Initiate builds the upstream GitHub authorization URL from the trusted AuthFlow transaction.
+// Initiate creates an OAuth transaction, builds the upstream GitHub authorization URL, and persists the transaction.
 func (p *Provider) Initiate(ctx context.Context, initiation *idp.InitiateContext, _ string) (*idp.InitiateResponse, error) {
-	if initiation == nil || initiation.Flow == nil || initiation.Flow.Request == nil || initiation.Transaction == nil {
+	if initiation == nil || initiation.Flow == nil || initiation.Flow.Request == nil {
 		return nil, errors.New("github oauth initiation context is incomplete")
+	}
+	tx, err := idp.NewOAuthTransaction(initiation.Flow.ID, idp.TypeGithub, config.GetIDPRedirectURI(idp.TypeGithub))
+	if err != nil {
+		return nil, fmt.Errorf("oauth transaction initialization: %w", err)
 	}
 	clientID, _, err := p.cache.GetIDPKey(ctx, initiation.Flow.Request.ClientID, idp.TypeGithub)
 	if err != nil {
 		return nil, fmt.Errorf("解析 GitHub IDP 密钥失败: %w", err)
 	}
-	authorizationURL, err := buildAuthorizationURL(
-		clientID,
-		initiation.Transaction.RedirectURI,
-		initiation.Transaction.State,
-		initiation.Transaction.CodeChallenge,
-	)
+	authorizationURL, err := buildAuthorizationURL(clientID, tx.RedirectURI, tx.State, tx.CodeChallenge)
 	if err != nil {
 		return nil, err
 	}
-	return &idp.InitiateResponse{Location: authorizationURL}, nil
+	if err := idp.ValidateOAuthAuthorizationURL(idp.TypeGithub, authorizationURL, tx); err != nil {
+		return nil, fmt.Errorf("oauth authorization URL is invalid: %w", err)
+	}
+	if err := p.cache.SaveOAuthTransaction(ctx, tx, config.GetOAuthStateExpiresIn()); err != nil {
+		return nil, fmt.Errorf("save oauth transaction: %w", err)
+	}
+	return &idp.InitiateResponse{
+		Location: authorizationURL,
+	}, nil
 }
 
 // Resolve 社交登录不支持通过 principal 本地查找

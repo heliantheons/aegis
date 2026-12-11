@@ -84,8 +84,8 @@ func (a *IDPAuthenticator) Authenticate(ctx context.Context, flow *types.AuthFlo
 
 	userInfo, err := a.provider.Login(ctx, proof, extraParams...)
 	if err != nil {
-		if connection == idp.TypeUser || connection == idp.TypeStaff {
-			return false, autherrors.NewInvalidCredentials("authentication failed")
+		if autherrors.Is(err, autherrors.CodeInvalidCredentials) || autherrors.Is(err, autherrors.CodeInvalidToken) {
+			return false, err
 		}
 		return false, fmt.Errorf("idp login: %w", err)
 	}
@@ -111,13 +111,9 @@ func (a *IDPAuthenticator) Resolve(ctx context.Context, principal string) (*mode
 	return a.provider.Resolve(ctx, principal)
 }
 
-// Initiate 执行 IDP 认证入口初始化。
+// Initiate 执行 IDP 认证入口初始化（委托 Provider.Initiate）。
 func (a *IDPAuthenticator) Initiate(ctx context.Context, initiation *idp.InitiateContext, strategy string) (*idp.InitiateResponse, error) {
-	provider, ok := a.provider.(idp.Initiator)
-	if !ok {
-		return nil, autherrors.NewInvalidRequestf("provider %s does not support idp initiate", a.provider.Type())
-	}
-	return provider.Initiate(ctx, initiation, strategy)
+	return a.provider.Initiate(ctx, initiation, strategy)
 }
 
 // ==================== Exchanger 实现（条件） ====================

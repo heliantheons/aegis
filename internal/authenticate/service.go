@@ -3,11 +3,11 @@ package authenticate
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
 	"github.com/go-json-experiment/json"
+	"github.com/go-json-experiment/json/jsontext"
 
 	"github.com/heliantheons/aegis/config"
 	autherrors "github.com/heliantheons/aegis/errors"
@@ -22,7 +22,6 @@ import (
 
 type loginAccessController interface {
 	ProbeLogin(ctx context.Context, flow *types.AuthFlow, principal string) (aegisac.Decision, error)
-	ProbeLoginInit(ctx context.Context, flow *types.AuthFlow, principal string) (aegisac.Decision, error)
 	RecordLoginFailure(ctx context.Context, flow *types.AuthFlow, principal string) (aegisac.Decision, error)
 	ResetLoginFailure(ctx context.Context, flow *types.AuthFlow, principal string)
 }
@@ -111,6 +110,22 @@ func (s *Service) SaveFlow(ctx context.Context, flow *types.AuthFlow) error {
 
 // ==================== 认证 ====================
 
+// Initiate 调度当前连接对应的 IDP Provider 初始化前置交互。
+func (s *Service) Initiate(ctx context.Context, flow *types.AuthFlow, strategy string, params jsontext.Value) (*idp.InitiateResponse, error) {
+	auth, ok := authenticator.GlobalRegistry().Get(flow.Connection)
+	if !ok {
+		return nil, autherrors.NewInvalidRequestf("connection %s is not configured", flow.Connection)
+	}
+	idpAuth, ok := auth.(*IDPAuthenticator)
+	if !ok {
+		return nil, autherrors.NewInvalidRequestf("connection %s does not support initiate", flow.Connection)
+	}
+	return idpAuth.Initiate(ctx, &idp.InitiateContext{
+		Flow:   flow,
+		Params: params,
+	}, strategy)
+}
+
 // Authenticate 执行认证。
 // 调用方需先完成 flow.SetConnection 设置当前 Connection。
 // params 约定顺序：proof, principal, strategy；remoteIP 通过 context 传递（helpers.WithRemoteIP）。
@@ -185,30 +200,9 @@ func (s *Service) SetConnections(idpConfigs []*models.ApplicationIDPConfig) map[
 	return result
 }
 
-// SaveOAuthTransaction 保存一次性上游 OAuth 交易状态。
-func (s *Service) SaveOAuthTransaction(ctx context.Context, tx *idp.OAuthTransaction, ttl time.Duration) error {
-	return s.cache.SaveOAuthTransaction(ctx, tx, ttl)
-}
-
 // ConsumeOAuthTransaction 原子消费上游 OAuth 交易状态。
 func (s *Service) ConsumeOAuthTransaction(ctx context.Context, state string) (*idp.OAuthTransaction, error) {
 	return s.cache.ConsumeOAuthTransaction(ctx, state)
-}
-
-// ProbePasswordLogin 在初始化密码认证前检查失败状态（人机验证 / 锁定）与账号/IP 请求频率。
-func (s *Service) ProbePasswordLogin(ctx context.Context, flow *types.AuthFlow, principal string) error {
-	decision, err := s.ac.ProbeLoginInit(ctx, flow, principal)
-	if err != nil {
-		return err
-	}
-	if decision.Has(aegisac.RateLimited) {
-		return autherrors.NewTooManyRequests(decision.RetryAfter)
-	}
-	if decision.Has(aegisac.Captcha) {
-		requireCaptchaOnFlow(flow)
-		return aegisac.ErrCaptchaRequired
-	}
-	return nil
 }
 
 func (s *Service) checkLoginProbe(ctx context.Context, flow *types.AuthFlow, principal string) error {
@@ -219,7 +213,7 @@ func (s *Service) checkLoginProbe(ctx context.Context, flow *types.AuthFlow, pri
 	if decision.Has(aegisac.RateLimited) {
 		return autherrors.NewTooManyRequests(decision.RetryAfter)
 	}
-	if decision.Has(aegisac.Captcha) && requireCaptchaOnFlow(flow) {
+	if decision.Has(aegisac.Captcha) && aegisac.RequireCaptchaOnFlow(flow) {
 		return aegisac.ErrCaptchaRequired
 	}
 	return nil
@@ -233,7 +227,7 @@ func (s *Service) handleLoginFailure(ctx context.Context, flow *types.AuthFlow, 
 	if decision.Has(aegisac.RateLimited) {
 		return autherrors.NewTooManyRequests(decision.RetryAfter)
 	}
-	if decision.Has(aegisac.Captcha) && requireCaptchaOnFlow(flow) {
+	if decision.Has(aegisac.Captcha) && aegisac.RequireCaptchaOnFlow(flow) {
 		return aegisac.ErrCaptchaRequired
 	}
 	return nil
@@ -273,38 +267,6 @@ func (s *Service) addReferencedConnections(result map[string]*types.ConnectionCo
 			}
 		}
 	}
-}
-
-// requireCaptchaOnFlow 为当前连接动态挂载（或重置）人机验证前置条件。
-// 返回 false 表示当前连接不走 strategy/require 流程，无法通过 actions=captcha 引导前端。
-func requireCaptchaOnFlow(flow *types.AuthFlow) bool {
-	connCfg := flow.GetCurrentConnConfig()
-	if connCfg == nil || !connCfg.ContainsStrategy(flow.GetExtra(types.ExtraKeyStrategy)) {
-		return false
-	}
-	if !slices.Contains(connCfg.Require, types.ConnCaptcha) {
-		connCfg.Require = append(connCfg.Require, types.ConnCaptcha)
-	}
-	if flow.ConnectionMap == nil {
-		flow.ConnectionMap = make(map[string]*types.ConnectionConfig)
-	}
-	if captchaCfg, ok := flow.ConnectionMap[types.ConnCaptcha]; ok && captchaCfg != nil {
-		captchaCfg.Verified = false
-		return true
-	}
-	if auth, ok := authenticator.GlobalRegistry().Get(types.ConnCaptcha); ok {
-		if cfg := auth.Prepare(); cfg != nil {
-			cfg.Verified = false
-			flow.ConnectionMap[types.ConnCaptcha] = cfg
-			return true
-		}
-	}
-	flow.ConnectionMap[types.ConnCaptcha] = &types.ConnectionConfig{
-		Type:       types.ConnTypeVChan,
-		Connection: types.ConnCaptcha,
-		Verified:   false,
-	}
-	return true
 }
 
 // extractStringParam 安全地从 params 切片中提取 string 类型参数

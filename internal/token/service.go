@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	"aidanwoods.dev/go-paseto"
 
@@ -15,10 +16,16 @@ import (
 	"github.com/heliantheons/aegis/internal/cache"
 )
 
+type challengeTokenStore interface {
+	SaveChallengeToken(ctx context.Context, jti string, ttl time.Duration) error
+	ConsumeChallengeToken(ctx context.Context, jti string) error
+}
+
 // Service is the token service that handles issuing and verifying all token types.
 type Service struct {
-	issuer string
-	cache  *cache.Manager
+	issuer          string
+	cache           *cache.Manager
+	challengeTokens challengeTokenStore
 
 	domainSignProvider   key.Provider // clientID → domain PrivateKey (signing)
 	domainVerifyProvider key.Provider // clientID → domain PublicKey[] (verification)
@@ -46,6 +53,7 @@ func NewService(
 	return &Service{
 		issuer:               config.GetIssuer(),
 		cache:                cache,
+		challengeTokens:      cache,
 		domainSignProvider:   domainSignProvider,
 		domainVerifyProvider: domainVerifyProvider,
 		serviceKeyProvider:   serviceKeyProvider,
@@ -85,7 +93,26 @@ func (s *Service) Issue(ctx context.Context, t tokendef.Token) (string, error) {
 	}
 
 	signer := s.domainSigner(t.ClientID())
-	return signer.Sign(ctx, pasetoToken)
+	signed, err := signer.Sign(ctx, pasetoToken)
+	if err != nil {
+		return "", err
+	}
+
+	if t.Type() == tokendef.TokenTypeChallenge {
+		jti, err := pasetoToken.GetJti()
+		if err != nil || jti == "" {
+			return "", errors.New("missing challenge token jti")
+		}
+		exp, err := pasetoToken.GetExpiration()
+		if err != nil {
+			return "", fmt.Errorf("get challenge token expiration: %w", err)
+		}
+		if err := s.challengeTokens.SaveChallengeToken(ctx, jti, time.Until(exp)); err != nil {
+			return "", fmt.Errorf("save challenge token: %w", err)
+		}
+	}
+
+	return signed, nil
 }
 
 // ============= Verify =============
@@ -148,7 +175,24 @@ func (s *Service) Verify(ctx context.Context, tokenString string) (Token, error)
 		s.applyPayload(t, innerToken)
 	}
 
+	if tokenType == tokendef.TokenTypeChallenge {
+		if err := s.consumeChallengeToken(ctx, pasetoToken); err != nil {
+			return nil, err
+		}
+	}
+
 	return t, nil
+}
+
+func (s *Service) consumeChallengeToken(ctx context.Context, pasetoToken *paseto.Token) error {
+	jti, err := pasetoToken.GetJti()
+	if err != nil || jti == "" {
+		return errors.New("missing challenge token jti")
+	}
+	if err := s.challengeTokens.ConsumeChallengeToken(ctx, jti); err != nil {
+		return fmt.Errorf("consume challenge token: %w", err)
+	}
+	return nil
 }
 
 // ============= Lazy Component Getters =============

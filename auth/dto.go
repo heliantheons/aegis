@@ -3,6 +3,8 @@ package auth
 import (
 	"fmt"
 	"strings"
+
+	"github.com/go-json-experiment/json/jsontext"
 )
 
 // LoginRequest 登录请求
@@ -54,8 +56,9 @@ func maskPrincipal(s string) string {
 
 // IDPInitiateRequest IDP 认证入口请求
 type IDPInitiateRequest struct {
-	Connection string `json:"connection" binding:"required"`
-	Strategy   string `json:"strategy,omitempty"`
+	Connection string         `json:"connection" binding:"required"`
+	Strategy   string         `json:"strategy,omitempty"`
+	Params     jsontext.Value `json:"params,omitempty"`
 }
 
 // IDPInitiateResponse IDP 认证入口响应

@@ -116,6 +116,11 @@ master-key = ""
 ttl = "168h"
 cookie-name = "sso-token"
 
+[opaque]
+# 由 environment/initialize.py 生成独立 48 字节 seed；部署用 AEGIS_OPAQUE_MASTER_KEY 注入。
+# 所有副本必须使用同一密钥。更换密钥会使已有 OPAQUE 密码凭证失效，不得自动轮换。
+master-key = ""
+
 [iris]
 audience = "iris"
 # 由 scripts/initialize-hermes.py 生成。

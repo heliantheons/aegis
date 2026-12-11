@@ -39,7 +39,7 @@ func TestAuthRouteResponseTraits(t *testing.T) {
 		ResolveOrigin:    middleware.AllowedOrigins([]string{origin}),
 		AllowCredentials: true,
 	}
-	registerAuthRoutes(router.Group("/api"), &auth.Handler{}, cookieOptions, middleware.ProtectCookieRequests([]string{origin}))
+	registerAuthRoutes(router.Group("/api"), auth.NewHandler(nil, nil, nil, nil, nil, nil, &profile.Handler{}, nil), cookieOptions, middleware.ProtectCookieRequests([]string{origin}))
 	for _, tt := range []struct {
 		method, path                     string
 		status                           int
@@ -88,7 +88,7 @@ func TestAuthRouteResponseTraits(t *testing.T) {
 func TestCookieRouteRequestProtection(t *testing.T) {
 	const trusted = "https://login.example"
 	router := gin.New()
-	registerAuthRoutes(router.Group("/api"), &auth.Handler{}, middleware.CORSOptions{
+	registerAuthRoutes(router.Group("/api"), auth.NewHandler(nil, nil, nil, nil, nil, nil, &profile.Handler{}, nil), middleware.CORSOptions{
 		ResolveOrigin:    middleware.AllowedOrigins([]string{trusted}),
 		AllowCredentials: true,
 	}, middleware.ProtectCookieRequests([]string{trusted}))
@@ -148,7 +148,7 @@ func TestCookieRouteRequestProtection(t *testing.T) {
 func TestPublicOAuthRoutesDoNotRequireCookieSourceEvidence(t *testing.T) {
 	const trusted = "https://login.example"
 	router := gin.New()
-	registerAuthRoutes(router.Group("/api"), &auth.Handler{}, middleware.CORSOptions{
+	registerAuthRoutes(router.Group("/api"), auth.NewHandler(nil, nil, nil, nil, nil, nil, &profile.Handler{}, nil), middleware.CORSOptions{
 		ResolveOrigin: middleware.AllowedOrigins([]string{trusted}),
 	}, middleware.ProtectCookieRequests([]string{trusted}))
 	for _, tt := range []struct {
@@ -200,6 +200,10 @@ func TestLoginCORSDoesNotExposeAccountRoutes(t *testing.T) {
 		{"POST", "/api/idps", protocol, http.StatusForbidden, ""},
 		{"GET", "/api/profile", service, http.StatusUnauthorized, ""},
 		{"PATCH", "/api/profile", service, http.StatusUnauthorized, ""},
+		{"POST", "/api/password", login, http.StatusBadRequest, login},
+		{"POST", "/api/password", service, http.StatusForbidden, ""},
+		{"POST", "/api/password/reg-1", login, http.StatusBadRequest, login},
+		{"POST", "/api/password/reg-1", service, http.StatusForbidden, ""},
 		{"GET", "/api/identities", service, http.StatusUnauthorized, ""},
 		{"GET", "/api/mfa", service, http.StatusUnauthorized, ""},
 		{"GET", "/api/profile", login, http.StatusUnauthorized, ""},

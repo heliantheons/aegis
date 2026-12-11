@@ -12,6 +12,9 @@ type Provider interface {
 	// Type 返回 IDP 类型标识
 	Type() string
 
+	// Initiate 启动 IDP 登录前置交互（OAuth 跳转、Passkey ceremony、密码握手等）
+	Initiate(ctx context.Context, initiation *InitiateContext, strategy string) (*InitiateResponse, error)
+
 	// Login 执行登录认证
 	// proof: 认证凭证（OAuth code / password / OTP code）
 	// params: appID、principal、strategy（由 IDPAuthenticator 依次注入，并附带 *LoginContext）
@@ -39,12 +42,6 @@ func LoginPrincipal(params ...any) (string, bool) {
 	}
 	principal, ok := params[1].(string)
 	return principal, ok && principal != ""
-}
-
-// Initiator 是 IDP 的认证入口能力。
-// 用于 OAuth redirect、Passkey ceremony、小程序 client action 等登录前置交互。
-type Initiator interface {
-	Initiate(ctx context.Context, initiation *InitiateContext, strategy string) (*InitiateResponse, error)
 }
 
 // InitiateResponse IDP 认证入口响应。

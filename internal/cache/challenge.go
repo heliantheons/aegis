@@ -2,11 +2,13 @@ package cache
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/heliantheons/aegis/config"
 	"github.com/heliantheons/aegis/internal/types"
+	pkgredis "github.com/heliantheons/common/redis"
 )
 
 // ==================== Challenge（Redis 临时会话）====================
@@ -73,4 +75,42 @@ func (cm *Manager) GetOTP(ctx context.Context, key string) (string, error) {
 func (cm *Manager) DeleteOTP(ctx context.Context, key string) error {
 	prefix := config.GetCacheKeyPrefix("otp")
 	return cm.redis.Del(ctx, prefix+key)
+}
+
+// ==================== ChallengeToken（Redis 一次性 JTI 凭证）====================
+
+const consumeChallengeTokenScript = `
+local value = redis.call("GET", KEYS[1])
+if not value then
+  return nil
+end
+redis.call("DEL", KEYS[1])
+return value
+`
+
+// SaveChallengeToken 在签发 ChallengeToken 时将 jti 持久化到 Redis（带有效期 TTL）。
+func (cm *Manager) SaveChallengeToken(ctx context.Context, jti string, ttl time.Duration) error {
+	if jti == "" || ttl <= 0 {
+		return fmt.Errorf("challenge token jti or ttl is invalid")
+	}
+	return cm.redis.Set(ctx, challengeTokenKey(jti), "1", ttl)
+}
+
+// ConsumeChallengeToken 原子校验并消费 ChallengeToken 的 jti（读取并删除，防止重放）。
+func (cm *Manager) ConsumeChallengeToken(ctx context.Context, jti string) error {
+	if jti == "" {
+		return ErrChallengeTokenNotFound
+	}
+	_, err := cm.redis.Eval(ctx, consumeChallengeTokenScript, []string{challengeTokenKey(jti)})
+	if err != nil {
+		if errors.Is(err, pkgredis.ErrNil) {
+			return ErrChallengeTokenNotFound
+		}
+		return fmt.Errorf("consume challenge token: %w", err)
+	}
+	return nil
+}
+
+func challengeTokenKey(jti string) string {
+	return config.GetCacheKeyPrefix("challenge_token") + jti
 }

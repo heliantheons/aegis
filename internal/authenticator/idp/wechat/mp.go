@@ -10,6 +10,7 @@ import (
 
 	"github.com/go-json-experiment/json"
 
+	autherrors "github.com/heliantheons/aegis/errors"
 	"github.com/heliantheons/aegis/internal/authenticator/idp"
 	"github.com/heliantheons/aegis/internal/cache"
 	"github.com/heliantheons/aegis/internal/types"
@@ -98,6 +99,11 @@ func (p *MPProvider) Login(ctx context.Context, proof string, params ...any) (*m
 		TOpenID: result.OpenID,
 		RawData: fmt.Sprintf(`{"openid":"%s"}`, result.OpenID),
 	}, nil
+}
+
+// Initiate 小程序登录由客户端 SDK 直接发起，不支持服务端初始化
+func (*MPProvider) Initiate(_ context.Context, _ *idp.InitiateContext, _ string) (*idp.InitiateResponse, error) {
+	return nil, autherrors.NewInvalidRequestf("provider %s does not support initiate", idp.TypeWechatMP)
 }
 
 // Resolve 小程序不支持通过 principal 本地查找

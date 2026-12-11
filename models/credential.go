@@ -9,6 +9,7 @@ const (
 	CredentialTypeTOTP     CredentialType = "totp"
 	CredentialTypeWebAuthn CredentialType = "webauthn"
 	CredentialTypePasskey  CredentialType = "passkey"
+	CredentialTypePassword CredentialType = "password"
 )
 
 // UserCredential 用户安全凭证（从 proto 转换）
@@ -44,6 +45,12 @@ type WebAuthnSecret struct {
 	AAGUID          string   `json:"aaguid"`           // 认证器 GUID
 	Transport       []string `json:"transport"`        // 传输方式：usb/nfc/ble/internal
 	AttestationType string   `json:"attestation_type"` // 认证类型：none/direct/indirect
+}
+
+// PasswordSecret OPAQUE 密码凭证数据结构（存储在 t_user_credential.secret JSON 中）
+type PasswordSecret struct {
+	Suite  string `json:"suite"`
+	Record string `json:"record"` // Base64URL 编码的 OPAQUE RegistrationRecord
 }
 
 // CredentialSummary 凭证摘要

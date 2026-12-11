@@ -131,6 +131,36 @@ func TestSessionCookieNames(t *testing.T) {
 	}
 }
 
+func TestIDPInitiateRequestBindsParamsObject(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	body := `{"connection":"staff","strategy":"password","params":{"principal":"alice@example.com","ke1":"ke1-value"}}`
+	c.Request = httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/idps", strings.NewReader(body))
+	c.Request.Header.Set("Content-Type", "application/json")
+
+	var req IDPInitiateRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		t.Fatalf("ShouldBindJSON() error = %v", err)
+	}
+	if req.Connection != "staff" || req.Strategy != "password" {
+		t.Fatalf("req = %+v", req)
+	}
+
+	ctx := &idp.InitiateContext{Params: req.Params}
+	var parsed struct {
+		Principal string `json:"principal"`
+		KE1       string `json:"ke1"`
+	}
+	if err := ctx.DecodeParams(&parsed); err != nil {
+		t.Fatalf("DecodeParams() error = %v", err)
+	}
+	if parsed.Principal != "alice@example.com" || parsed.KE1 != "ke1-value" {
+		t.Fatalf("parsed = %+v", parsed)
+	}
+}
+
 type memoryFlowRedis struct {
 	pkgredis.Client
 	values map[string]string
@@ -159,41 +189,30 @@ func (r *memoryFlowRedis) Set(_ context.Context, key string, value any, _ time.D
 	return nil
 }
 
-type stubOAuthProvider struct {
+type stubInitiateProvider struct {
 	conn string
+	resp *idp.InitiateResponse
 }
 
-func (p *stubOAuthProvider) Type() string                     { return p.conn }
-func (p *stubOAuthProvider) Prepare() *types.ConnectionConfig { return &types.ConnectionConfig{} }
-func (p *stubOAuthProvider) Initiate(_ context.Context, initiation *idp.InitiateContext, _ string) (*idp.InitiateResponse, error) {
-	u := &url.URL{
-		Scheme: "https",
-		Host:   "accounts.google.com",
-		Path:   "/o/oauth2/v2/auth",
-	}
-	q := u.Query()
-	q.Set("client_id", "google-client")
-	q.Set("redirect_uri", initiation.Transaction.RedirectURI)
-	q.Set("response_type", "code")
-	q.Set("state", initiation.Transaction.State)
-	q.Set("code_challenge", initiation.Transaction.CodeChallenge)
-	q.Set("code_challenge_method", "S256")
-	u.RawQuery = q.Encode()
-	return &idp.InitiateResponse{Location: u.String()}, nil
+func (p *stubInitiateProvider) Type() string                     { return p.conn }
+func (p *stubInitiateProvider) Prepare() *types.ConnectionConfig { return &types.ConnectionConfig{} }
+func (p *stubInitiateProvider) Initiate(context.Context, *idp.InitiateContext, string) (*idp.InitiateResponse, error) {
+	return p.resp, nil
 }
-func (*stubOAuthProvider) Login(context.Context, string, ...any) (*models.TUserInfo, error) {
+func (*stubInitiateProvider) Login(context.Context, string, ...any) (*models.TUserInfo, error) {
 	return nil, errors.New("not used")
 }
-func (*stubOAuthProvider) Resolve(context.Context, string) (*models.TUserInfo, error) {
+func (*stubInitiateProvider) Resolve(context.Context, string) (*models.TUserInfo, error) {
 	return nil, errors.New("not used")
 }
-func (*stubOAuthProvider) FetchAdditionalInfo(context.Context, string, ...any) (*idp.AdditionalInfo, error) {
+func (*stubInitiateProvider) FetchAdditionalInfo(context.Context, string, ...any) (*idp.AdditionalInfo, error) {
 	return nil, errors.New("not used")
 }
 
 func TestIDPsReturnsJSONLocationWithout300Redirect(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
+	const wantLocation = "https://accounts.google.com/o/oauth2/v2/auth?state=test"
 	redisStub := &memoryFlowRedis{}
 	manager := cache.NewManager(nil, redisStub)
 	t.Cleanup(manager.Close)
@@ -210,7 +229,10 @@ func TestIDPsReturnsJSONLocationWithout300Redirect(t *testing.T) {
 	}
 
 	registry := authenticator.NewRegistry()
-	registry.Register(authenticate.NewIDPAuthenticator(&stubOAuthProvider{conn: idp.TypeGoogle}))
+	registry.Register(authenticate.NewIDPAuthenticator(&stubInitiateProvider{
+		conn: idp.TypeGoogle,
+		resp: &idp.InitiateResponse{Location: wantLocation},
+	}))
 
 	h := &Handler{authenticateSvc: authSvc}
 	recorder := httptest.NewRecorder()
@@ -237,8 +259,7 @@ func TestIDPsReturnsJSONLocationWithout300Redirect(t *testing.T) {
 	if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
 		t.Fatalf("unmarshal response: %v", err)
 	}
-	location, ok := body["location"].(string)
-	if !ok || !strings.HasPrefix(location, "https://accounts.google.com/o/oauth2/v2/auth?") || body["connection"] != idp.TypeGoogle || len(body) != 2 {
-		t.Fatalf("POST /api/idps body = %v, want only connection and google authorization location", body)
+	if body["connection"] != idp.TypeGoogle || body["location"] != wantLocation || len(body) != 2 {
+		t.Fatalf("POST /api/idps body = %v, want only connection and location", body)
 	}
 }

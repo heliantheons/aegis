@@ -3,7 +3,6 @@ package authenticate
 import (
 	"context"
 	"errors"
-	"net/http"
 	"slices"
 	"testing"
 	"time"
@@ -51,25 +50,18 @@ func (s *authenticationStub) Authenticate(context.Context, *types.AuthFlow, ...a
 }
 
 type loginACStub struct {
-	probeDecision     aegisac.Decision
-	probeErr          error
-	probeInitDecision aegisac.Decision
-	probeInitErr      error
-	strikeDecision    aegisac.Decision
-	strikeErr         error
-	probeCalls        int
-	strikeCalls       int
-	resetCalls        int
+	probeDecision  aegisac.Decision
+	probeErr       error
+	strikeDecision aegisac.Decision
+	strikeErr      error
+	probeCalls     int
+	strikeCalls    int
+	resetCalls     int
 }
 
 func (s *loginACStub) ProbeLogin(context.Context, *types.AuthFlow, string) (aegisac.Decision, error) {
 	s.probeCalls++
 	return s.probeDecision, s.probeErr
-}
-
-func (s *loginACStub) ProbeLoginInit(context.Context, *types.AuthFlow, string) (aegisac.Decision, error) {
-	s.probeCalls++
-	return s.probeInitDecision, s.probeInitErr
 }
 
 func (s *loginACStub) RecordLoginFailure(context.Context, *types.AuthFlow, string) (aegisac.Decision, error) {
@@ -191,42 +183,6 @@ func TestFailureThresholdsTriggerCaptchaAndRateLimit(t *testing.T) {
 		passed, err := svc.Authenticate(t.Context(), flow, "turnstile-token")
 		if !passed || err != nil || ac.probeCalls != 0 || ac.resetCalls != 0 {
 			t.Fatalf("captcha Authenticate() = %v, %v (probes=%d resets=%d)", passed, err, ac.probeCalls, ac.resetCalls)
-		}
-	})
-}
-
-func TestProbePasswordLoginMapsAccessControlDecisions(t *testing.T) {
-	registry := authenticator.NewRegistry()
-	registry.Register(&authenticationStub{name: types.ConnCaptcha, connType: types.ConnTypeVChan})
-
-	t.Run("captcha decision attaches requirement and returns ErrCaptchaRequired", func(t *testing.T) {
-		flow := passwordFlow()
-		svc := &Service{ac: &loginACStub{probeInitDecision: aegisac.Decision{Action: aegisac.Captcha}}}
-		err := svc.ProbePasswordLogin(t.Context(), flow, "alice@example.com")
-		if !errors.Is(err, aegisac.ErrCaptchaRequired) {
-			t.Fatalf("ProbePasswordLogin() = %v, want ErrCaptchaRequired", err)
-		}
-		if !slices.Contains(flow.ConnectionMap[types.ConnStaff].Require, types.ConnCaptcha) {
-			t.Fatalf("staff require = %v, want captcha", flow.ConnectionMap[types.ConnStaff].Require)
-		}
-		if flow.ConnectionMap[types.ConnCaptcha] == nil || flow.ConnectionMap[types.ConnCaptcha].Verified {
-			t.Fatalf("captcha connection config = %+v, want unverified entry", flow.ConnectionMap[types.ConnCaptcha])
-		}
-	})
-
-	t.Run("rate limited decision returns 429", func(t *testing.T) {
-		svc := &Service{ac: &loginACStub{probeInitDecision: aegisac.Decision{Action: aegisac.RateLimited, RetryAfter: 25}}}
-		err := svc.ProbePasswordLogin(t.Context(), passwordFlow(), "alice@example.com")
-		if !autherrors.Is(err, autherrors.CodeRateLimited) {
-			t.Fatalf("ProbePasswordLogin() = %v, want 429", err)
-		}
-	})
-
-	t.Run("store error propagates as 500", func(t *testing.T) {
-		svc := &Service{ac: &loginACStub{probeInitErr: errs.Internal(context.DeadlineExceeded)}}
-		err := svc.ProbePasswordLogin(t.Context(), passwordFlow(), "alice@example.com")
-		if status := autherrors.Resolve(nil, err).HTTPStatus; status != http.StatusInternalServerError {
-			t.Fatalf("status = %d (err=%v), want 500", status, err)
 		}
 	})
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/go-json-experiment/json"
 	"github.com/tidwall/gjson"
 
+	autherrors "github.com/heliantheons/aegis/errors"
 	"github.com/heliantheons/aegis/internal/authenticator/idp"
 	"github.com/heliantheons/aegis/internal/cache"
 	"github.com/heliantheons/aegis/internal/types"
@@ -77,6 +78,11 @@ func (p *MPProvider) Login(ctx context.Context, proof string, params ...any) (*m
 
 	// 解析用户信息
 	return p.parseUserInfo(bodyBytes)
+}
+
+// Initiate 小程序登录由客户端 SDK 直接发起，不支持服务端初始化
+func (*MPProvider) Initiate(_ context.Context, _ *idp.InitiateContext, _ string) (*idp.InitiateResponse, error) {
+	return nil, autherrors.NewInvalidRequestf("provider %s does not support initiate", idp.TypeTTMP)
 }
 
 // Resolve 小程序不支持通过 principal 本地查找

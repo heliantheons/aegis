@@ -11,7 +11,6 @@ import (
 	"github.com/heliantheons/aegis/config"
 	autherrors "github.com/heliantheons/aegis/errors"
 	aegisac "github.com/heliantheons/aegis/internal/accessctl"
-	"github.com/heliantheons/aegis/internal/authenticator/idp"
 	"github.com/heliantheons/aegis/internal/token"
 	"github.com/heliantheons/aegis/internal/types"
 	"github.com/heliantheons/aegis/models"
@@ -147,44 +146,6 @@ func (h *Handler) authenticateFlow(ctx context.Context, flow *types.AuthFlow, re
 		}
 	}
 	return cfg.Type == types.ConnTypeIDP && len(unmetRequirements(flow)) == 0, nil
-}
-
-func (h *Handler) initiateIDP(ctx context.Context, flow *types.AuthFlow, req *IDPInitiateRequest) (*IDPInitiateResponse, error) {
-	initiator, err := h.idpInitiator(req.Connection)
-	if err != nil {
-		return nil, err
-	}
-	initiation := &idp.InitiateContext{Flow: flow}
-	if idp.IsOAuthRedirectConnection(req.Connection) {
-		initiation.Transaction, err = idp.NewOAuthTransaction(flow.ID, req.Connection, config.GetIDPRedirectURI(req.Connection))
-		if err != nil {
-			return nil, fmt.Errorf("oauth transaction initialization: %w", err)
-		}
-	}
-	resp, err := initiator.Initiate(ctx, initiation, req.Strategy)
-	if err != nil {
-		return nil, fmt.Errorf("idp initiate: %w", err)
-	}
-	if idp.IsOAuthRedirectConnection(req.Connection) {
-		if resp.Location == "" {
-			return nil, errs.Internal(errors.New("oauth authorization URL is empty"))
-		}
-		if err := validateOAuthAuthorizationURL(flow.Connection, resp.Location, initiation.Transaction); err != nil {
-			return nil, fmt.Errorf("oauth authorization URL is invalid: %w", err)
-		}
-		if err := h.authenticateSvc.SaveOAuthTransaction(ctx, initiation.Transaction, config.GetOAuthStateExpiresIn()); err != nil {
-			return nil, fmt.Errorf("save oauth transaction: %w", err)
-		}
-		return &IDPInitiateResponse{
-			Connection: req.Connection,
-			Location:   resp.Location,
-		}, nil
-	}
-	return &IDPInitiateResponse{
-		Connection: req.Connection,
-		Location:   resp.Location,
-		Options:    resp.Options,
-	}, nil
 }
 
 func (h *Handler) linkIdentifiedUser(ctx context.Context, flow *types.AuthFlow) error {

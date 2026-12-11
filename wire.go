@@ -33,6 +33,7 @@ import (
 	"github.com/heliantheons/aegis/internal/events"
 	internalmail "github.com/heliantheons/aegis/internal/mail"
 	internalmfa "github.com/heliantheons/aegis/internal/mfa"
+	"github.com/heliantheons/aegis/internal/opaque"
 	"github.com/heliantheons/aegis/internal/provision"
 	"github.com/heliantheons/aegis/internal/token"
 	"github.com/heliantheons/aegis/internal/user"
@@ -72,9 +73,19 @@ func initializeAegis(hermesClient *hermes.Client, cacheManager *cache.Manager) (
 	ac := aegisac.NewManager(cacheManager.Redis())
 	logger.Info("[Auth] 访问控制管理器初始化完成")
 
+	opaqueSeed, err := config.GetOPAQUEMasterKeyBytes()
+	if err != nil {
+		return nil, fmt.Errorf("加载 OPAQUE 主密钥失败: %w", err)
+	}
+	opaqueSvc, err := opaque.NewServiceFromSeed(opaqueSeed, hermesClient, cacheManager)
+	if err != nil {
+		return nil, fmt.Errorf("初始化 OPAQUE 服务失败: %w", err)
+	}
+	logger.Info("[Auth] OPAQUE 密码服务初始化完成")
+
 	mfaSvc := internalmfa.NewService(hermesClient, cacheManager, webauthnSvc)
 
-	registry := initRegistry(hermesClient, cacheManager, emailSender, mfaSvc.TOTP(), webauthnSvc, captchaVerifier, ac, tokenSvc)
+	registry := initRegistry(hermesClient, cacheManager, emailSender, mfaSvc.TOTP(), webauthnSvc, captchaVerifier, opaqueSvc, ac, tokenSvc)
 
 	pool, err := async.NewPool(64)
 	if err != nil {
@@ -86,7 +97,7 @@ func initializeAegis(hermesClient *hermes.Client, cacheManager *cache.Manager) (
 	authenticateSvc := authenticate.NewService(cacheManager, ac)
 	authorizeSvc := authorize.NewService(cacheManager, hermesClient, userService, tokenSvc, pool, 5*time.Minute)
 	challengeSvc := challenge.NewService(cacheManager, registry, ac)
-	profileHandler := profile.NewHandler(hermesClient, mfaSvc)
+	profileHandler := profile.NewHandler(hermesClient, mfaSvc, opaqueSvc, tokenSvc, cacheManager, config.GetIrisAudience())
 
 	eventPublisher, err := initEventPublisher(pool, tokenSvc)
 	if err != nil {
@@ -195,7 +206,7 @@ func initProviders(cacheManager *cache.Manager, hermesClient *hermes.Client) (*w
 }
 
 // initRegistry 初始化全局 Registry（注册胶水层 Authenticator）
-func initRegistry(hermesClient *hermes.Client, cacheManager *cache.Manager, emailSender factor.EmailSender, totpVerifier factor.TOTPVerifier, webauthnSvc *webauthn.Service, captchaVerifier captcha.Verifier, ac *aegisac.Manager, tokenVerifier authenticate.ChallengeTokenVerifier) *authenticator.Registry {
+func initRegistry(hermesClient *hermes.Client, cacheManager *cache.Manager, emailSender factor.EmailSender, totpVerifier factor.TOTPVerifier, webauthnSvc *webauthn.Service, captchaVerifier captcha.Verifier, opaqueSvc *opaque.Service, ac *aegisac.Manager, tokenVerifier authenticate.ChallengeTokenVerifier) *authenticator.Registry {
 	registry := authenticator.NewRegistry()
 
 	// ==================== IDP Authenticators ====================
@@ -210,9 +221,8 @@ func initRegistry(hermesClient *hermes.Client, cacheManager *cache.Manager, emai
 	registerIDP(github.NewProvider(cacheManager))
 	registerIDP(google.NewProvider(cacheManager))
 
-	registerIDP(idpuser.NewProvider(hermesClient))
-	registerIDP(staff.NewProvider(hermesClient))
-
+	registerIDP(idpuser.NewProvider(hermesClient, opaqueSvc, ac))
+	registerIDP(staff.NewProvider(hermesClient, opaqueSvc, ac))
 	registerIDP(passkey.NewProvider(webauthnSvc))
 	logger.Info("[Auth] Passkey IDP 注册完成")
 

@@ -1,0 +1,490 @@
+package profile
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	bytemare "github.com/bytemare/opaque"
+	"github.com/gin-gonic/gin"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
+
+	"github.com/heliantheons/aegis-go/guard"
+	"github.com/heliantheons/aegis-go/utilities/client"
+	tokendef "github.com/heliantheons/aegis-go/utilities/token"
+	"github.com/heliantheons/aegis/internal/cache"
+	"github.com/heliantheons/aegis/internal/opaque"
+	hermesv1 "github.com/heliantheons/aegis/internal/rpc/hermes/v1"
+	"github.com/heliantheons/aegis/rpc/hermes"
+)
+
+type fakeHermesConn struct {
+	mu    sync.Mutex
+	users map[string]*hermesv1.User
+	creds map[string]*hermesv1.UserCredential // credential_id -> cred
+}
+
+func newFakeHermesConn(users ...*hermesv1.User) *fakeHermesConn {
+	store := &fakeHermesConn{
+		users: make(map[string]*hermesv1.User, len(users)),
+		creds: make(map[string]*hermesv1.UserCredential),
+	}
+	for _, u := range users {
+		store.users[u.Openid] = proto.CloneOf(u)
+	}
+	return store
+}
+
+func (f *fakeHermesConn) NewStream(context.Context, *grpc.StreamDesc, string, ...grpc.CallOption) (grpc.ClientStream, error) {
+	return nil, status.Error(codes.Unimplemented, "stream not implemented")
+}
+
+func (f *fakeHermesConn) Invoke(_ context.Context, method string, args, reply any, _ ...grpc.CallOption) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	replyMsg, ok := reply.(proto.Message)
+	if !ok {
+		return status.Error(codes.InvalidArgument, "invalid reply type")
+	}
+
+	switch method {
+	case hermesv1.UserService_GetDecryptedUser_FullMethodName:
+		req, ok := args.(*hermesv1.OpenIDRequest)
+		if !ok {
+			return status.Error(codes.InvalidArgument, "invalid request type")
+		}
+		u, ok := f.users[req.GetOpenid()]
+		if !ok {
+			return status.Error(codes.NotFound, "user not found")
+		}
+		proto.Merge(replyMsg, &hermesv1.DecryptedUser{User: proto.CloneOf(u)})
+		return nil
+
+	case hermesv1.UserService_GetByEmail_FullMethodName:
+		req, ok := args.(*hermesv1.GetByEmailRequest)
+		if !ok {
+			return status.Error(codes.InvalidArgument, "invalid request type")
+		}
+		for _, u := range f.users {
+			if u.Email != nil && strings.EqualFold(*u.Email, req.GetEmail()) {
+				proto.Merge(replyMsg, &hermesv1.DecryptedUser{User: proto.CloneOf(u)})
+				return nil
+			}
+		}
+		return status.Error(codes.NotFound, "user not found")
+
+	case hermesv1.UserService_PatchUser_FullMethodName:
+		req, ok := args.(*hermesv1.PatchUserRequest)
+		if !ok {
+			return status.Error(codes.InvalidArgument, "invalid request type")
+		}
+		u, ok := f.users[req.GetOpenid()]
+		if !ok {
+			return status.Error(codes.NotFound, "user not found")
+		}
+		if req.Nickname != nil {
+			n := *req.Nickname
+			u.Nickname = &n
+		}
+		proto.Merge(replyMsg, proto.CloneOf(u))
+		return nil
+
+	case hermesv1.UserService_CreateCredential_FullMethodName:
+		req, ok := args.(*hermesv1.CreateCredentialRequest)
+		if !ok {
+			return status.Error(codes.InvalidArgument, "invalid request type")
+		}
+		credID := req.GetCredentialId()
+		f.creds[credID] = &hermesv1.UserCredential{
+			Openid:       req.GetOpenid(),
+			Type:         req.GetType(),
+			CredentialId: &credID,
+			Label:        req.GetLabel(),
+			Enabled:      true,
+			Secret:       req.GetSecret(),
+		}
+		return nil
+
+	case hermesv1.UserService_GetUserCredentialsByType_FullMethodName:
+		req, ok := args.(*hermesv1.GetCredentialsByTypeRequest)
+		if !ok {
+			return status.Error(codes.InvalidArgument, "invalid request type")
+		}
+		var list []*hermesv1.UserCredential
+		for _, c := range f.creds {
+			if c.Openid == req.GetOpenid() && c.Type == req.GetType() {
+				list = append(list, proto.CloneOf(c))
+			}
+		}
+		proto.Merge(replyMsg, &hermesv1.UserCredentialList{Credentials: list})
+		return nil
+
+	case hermesv1.UserService_PatchCredential_FullMethodName:
+		req, ok := args.(*hermesv1.PatchCredentialRequest)
+		if !ok {
+			return status.Error(codes.InvalidArgument, "invalid request type")
+		}
+		c, ok := f.creds[req.GetCredentialId()]
+		if !ok {
+			return status.Error(codes.NotFound, "credential not found")
+		}
+		if req.Secret != nil {
+			c.Secret = *req.Secret
+		}
+		if req.Enabled != nil {
+			c.Enabled = *req.Enabled
+		}
+		return nil
+
+	default:
+		return status.Errorf(codes.Unimplemented, "unexpected grpc method %s", method)
+	}
+}
+
+type fakeTokenVerifier struct {
+	mu     sync.Mutex
+	tokens map[string]tokendef.Token
+}
+
+func (v *fakeTokenVerifier) Verify(_ context.Context, tokenString string) (tokendef.Token, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	tok, ok := v.tokens[tokenString]
+	if !ok {
+		return nil, errors.New("invalid or consumed token")
+	}
+	if tok.Type() == tokendef.TokenTypeChallenge {
+		delete(v.tokens, tokenString)
+	}
+	return tok, nil
+}
+
+type fakeSessionStore struct {
+	mu     sync.Mutex
+	regs   map[string]*cache.OPAQUERegistrationSession
+	logins map[string]*cache.OPAQUELoginSession
+}
+
+func newFakeSessionStore() *fakeSessionStore {
+	return &fakeSessionStore{
+		regs:   make(map[string]*cache.OPAQUERegistrationSession),
+		logins: make(map[string]*cache.OPAQUELoginSession),
+	}
+}
+
+func (s *fakeSessionStore) SaveOPAQUERegistrationSession(_ context.Context, uid string, session *cache.OPAQUERegistrationSession, _ time.Duration) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	copied := *session
+	s.regs[uid] = &copied
+	return nil
+}
+
+func (s *fakeSessionStore) ConsumeOPAQUERegistrationSession(_ context.Context, uid string) (*cache.OPAQUERegistrationSession, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	session, ok := s.regs[uid]
+	if !ok {
+		return nil, cache.ErrOPAQUESessionNotFound
+	}
+	delete(s.regs, uid)
+	return session, nil
+}
+
+func (s *fakeSessionStore) SaveOPAQUELoginSession(_ context.Context, session *cache.OPAQUELoginSession, _ time.Duration) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	copied := *session
+	s.logins[session.FlowID] = &copied
+	return nil
+}
+
+func (s *fakeSessionStore) ConsumeOPAQUELoginSession(_ context.Context, flowID string) (*cache.OPAQUELoginSession, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	session, ok := s.logins[flowID]
+	if !ok {
+		return nil, cache.ErrOPAQUESessionNotFound
+	}
+	delete(s.logins, flowID)
+	return session, nil
+}
+
+type fakeUserCache struct {
+	mu          sync.Mutex
+	invalidated []string
+}
+
+func (c *fakeUserCache) InvalidateUser(_ context.Context, openid string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.invalidated = append(c.invalidated, openid)
+}
+
+func makeChallengeToken(audience, bizType, subject string) tokendef.Token {
+	return tokendef.NewClaimsBuilder().
+		Issuer("https://aegis.example/api").
+		ClientID("piris").
+		Audience(audience).
+		ExpiresIn(5 * time.Minute).
+		Build(tokendef.NewChallengeTokenBuilder().Subject(subject).Type(bizType))
+}
+
+func makeUAT(audience, openid string) tokendef.Token {
+	return tokendef.NewClaimsBuilder().
+		Issuer("https://aegis.example/api").
+		ClientID("piris").
+		Audience(audience).
+		ExpiresIn(time.Hour).
+		Build(tokendef.NewUserAccessTokenBuilder().OpenID(openid))
+}
+
+func withOpenID(openid string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if openid != "" {
+			uat := makeUAT("iris", openid)
+			if accessToken, ok := uat.(tokendef.AccessToken); ok {
+				ctx := guard.WithTokenContext(c.Request.Context(), &guard.TokenContext{
+					AccessToken: accessToken,
+				})
+				c.Request = c.Request.WithContext(ctx)
+			}
+		}
+		c.Next()
+	}
+}
+
+func newTestOPAQUEService(t *testing.T, hermesClient *hermes.Client) *opaque.Service {
+	t.Helper()
+	seed := make([]byte, 48)
+	for i := range seed {
+		seed[i] = byte(i + 7)
+	}
+	svc, err := opaque.NewServiceFromSeed(seed, hermesClient, newFakeSessionStore())
+	if err != nil {
+		t.Fatalf("NewServiceFromSeed() error = %v", err)
+	}
+	return svc
+}
+
+func doJSON(t *testing.T, router *gin.Engine, method, path string, headers map[string]string, body map[string]any) *httptest.ResponseRecorder {
+	t.Helper()
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequestWithContext(t.Context(), method, path, bytes.NewReader(raw))
+	req.Header.Set("Content-Type", "application/json")
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	return rec
+}
+
+func ptrStr(s string) *string { return &s }
+
+func TestGetProfileAndUpdateProfileRejectsLegacyPasswordField(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	hermesClient := hermes.New(newFakeHermesConn(
+		&hermesv1.User{Openid: "user-1", Email: ptrStr("alice@example.com"), Status: 0},
+	))
+	opaqueSvc := newTestOPAQUEService(t, hermesClient)
+
+	h := NewHandler(hermesClient, nil, opaqueSvc, nil, nil, "iris")
+	router := gin.New()
+	router.GET("/api/profile", withOpenID("user-1"), h.GetProfile)
+	router.PATCH("/api/profile", withOpenID("user-1"), h.UpdateProfile)
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/profile", nil)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/profile status = %d, want 200", rec.Code)
+	}
+	var resp ProfileResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.HasPassword {
+		t.Fatalf("GET /api/profile has_password = true, want false before registration")
+	}
+
+	// Legacy password/old_password fields must not be accepted by PATCH /api/profile
+	patchRec := doJSON(t, router, http.MethodPatch, "/api/profile", nil, map[string]any{
+		"old_password": "old",
+		"password":     "NewPassword123!",
+	})
+	if patchRec.Code != http.StatusBadRequest {
+		t.Fatalf("PATCH /api/profile with password only status = %d, want 400", patchRec.Code)
+	}
+}
+
+func TestOPAQUEPasswordResetUnauthenticatedAndAuthenticatedFlows(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	hermesClient := hermes.New(newFakeHermesConn(
+		&hermesv1.User{Openid: "user-1", Email: ptrStr("alice@example.com"), Status: 0},
+		&hermesv1.User{Openid: "user-2", Email: ptrStr("bob@example.com"), Status: 0},
+		&hermesv1.User{Openid: "user-disabled", Email: ptrStr("disabled@example.com"), Status: 1},
+	))
+	opaqueSvc := newTestOPAQUEService(t, hermesClient)
+	userCache := &fakeUserCache{}
+	verifier := &fakeTokenVerifier{
+		tokens: map[string]tokendef.Token{
+			"alice-uat":            makeUAT("iris", "user-1"),
+			"valid-email-token":    makeChallengeToken("iris", ChallengeTypeResetPassword, "alice@example.com"),
+			"alice-totp-token":     makeChallengeToken("iris", ChallengeTypeResetPassword, "user-1"),
+			"bob-email-token":      makeChallengeToken("iris", ChallengeTypeResetPassword, "bob@example.com"),
+			"wrong-type-token":     makeChallengeToken("iris", "staff:verify", "alice@example.com"),
+			"wrong-audience-token": makeChallengeToken("hermes", ChallengeTypeResetPassword, "alice@example.com"),
+			"disabled-user-token":  makeChallengeToken("iris", ChallengeTypeResetPassword, "disabled@example.com"),
+		},
+	}
+
+	h := NewHandler(hermesClient, nil, opaqueSvc, verifier, userCache, "iris")
+	router := gin.New()
+	router.GET("/api/profile", withOpenID("user-1"), h.GetProfile)
+	router.POST("/api/password", h.BeginPasswordReset)
+	router.POST("/api/password/:uid", h.FinishPasswordReset)
+
+	// 1. Unauthenticated 2-step OPAQUE registration
+	c1, err := bytemare.NewClient(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	regReq, err := c1.RegistrationInit([]byte("NewPass123!"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	regReqB64 := base64.RawURLEncoding.EncodeToString(regReq.Serialize())
+
+	beginRec := doJSON(t, router, http.MethodPost, "/api/password", map[string]string{
+		client.ChallengeTokenHeader: "valid-email-token",
+	}, map[string]any{
+		"registration_request": regReqB64,
+	})
+	if beginRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/password status = %d, want 200, body=%s", beginRec.Code, beginRec.Body.String())
+	}
+	var beginResp BeginPasswordResetResponse
+	if err := json.Unmarshal(beginRec.Body.Bytes(), &beginResp); err != nil {
+		t.Fatal(err)
+	}
+	if beginResp.UID == "" || beginResp.RegistrationResponse == "" {
+		t.Fatalf("beginResp missing uid or registration_response: %+v", beginResp)
+	}
+
+	// Replaying the same X-Challenge-Token must be rejected (422)
+	replayTokenRec := doJSON(t, router, http.MethodPost, "/api/password", map[string]string{
+		client.ChallengeTokenHeader: "valid-email-token",
+	}, map[string]any{
+		"registration_request": regReqB64,
+	})
+	if replayTokenRec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("replayed X-Challenge-Token status = %d, want 422", replayTokenRec.Code)
+	}
+
+	// Complete OPAQUE Registration on client and submit to POST /api/password/:uid
+	regRespBytes, err := base64.RawURLEncoding.DecodeString(beginResp.RegistrationResponse)
+	if err != nil {
+		t.Fatal(err)
+	}
+	regResp, err := c1.Deserialize.RegistrationResponse(regRespBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	regRecord, _, err := c1.RegistrationFinalize(regResp, nil, []byte(opaque.ServerIdentity))
+	if err != nil {
+		t.Fatal(err)
+	}
+	regRecordB64 := base64.RawURLEncoding.EncodeToString(regRecord.Serialize())
+
+	finishRec := doJSON(t, router, http.MethodPost, "/api/password/"+beginResp.UID, nil, map[string]any{
+		"registration_record": regRecordB64,
+	})
+	if finishRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/password/:uid status = %d, want 200, body=%s", finishRec.Code, finishRec.Body.String())
+	}
+
+	// Replaying Finish with same uid must be rejected (422)
+	replayUIDRec := doJSON(t, router, http.MethodPost, "/api/password/"+beginResp.UID, nil, map[string]any{
+		"registration_record": regRecordB64,
+	})
+	if replayUIDRec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("replayed uid status = %d, want 422", replayUIDRec.Code)
+	}
+
+	// Profile now reports has_password = true
+	profileReq := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/profile", nil)
+	profileRec := httptest.NewRecorder()
+	router.ServeHTTP(profileRec, profileReq)
+	var prof ProfileResponse
+	if err := json.Unmarshal(profileRec.Body.Bytes(), &prof); err != nil {
+		t.Fatal(err)
+	}
+	if !prof.HasPassword {
+		t.Fatalf("GET /api/profile has_password = false, want true after OPAQUE registration")
+	}
+
+	// 2. Authenticated cross-user mismatch must be rejected (403)
+	mismatchRec := doJSON(t, router, http.MethodPost, "/api/password", map[string]string{
+		client.AuthorizationHeader:  "Bearer alice-uat",
+		client.ChallengeTokenHeader: "bob-email-token",
+	}, map[string]any{
+		"registration_request": regReqB64,
+	})
+	if mismatchRec.Code != http.StatusForbidden {
+		t.Fatalf("cross-user Bearer + ChallengeToken status = %d, want 403", mismatchRec.Code)
+	}
+
+	// 3. Authenticated own TOTP challenge token succeeds
+	ownRec := doJSON(t, router, http.MethodPost, "/api/password", map[string]string{
+		client.AuthorizationHeader:  "Bearer alice-uat",
+		client.ChallengeTokenHeader: "alice-totp-token",
+	}, map[string]any{
+		"registration_request": regReqB64,
+	})
+	if ownRec.Code != http.StatusOK {
+		t.Fatalf("authenticated own TOTP begin status = %d, want 200, body=%s", ownRec.Code, ownRec.Body.String())
+	}
+
+	// 4. Reject wrong type, wrong audience, disabled user, and missing header
+	for _, tc := range []struct {
+		name   string
+		token  string
+		status int
+	}{
+		{"missing challenge header", "", http.StatusBadRequest},
+		{"wrong challenge type", "wrong-type-token", http.StatusUnprocessableEntity},
+		{"wrong audience", "wrong-audience-token", http.StatusUnprocessableEntity},
+		{"disabled user", "disabled-user-token", http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			headers := map[string]string{}
+			if tc.token != "" {
+				headers[client.ChallengeTokenHeader] = tc.token
+			}
+			rec := doJSON(t, router, http.MethodPost, "/api/password", headers, map[string]any{
+				"registration_request": regReqB64,
+			})
+			if rec.Code != tc.status {
+				t.Fatalf("status = %d, want %d, body=%s", rec.Code, tc.status, rec.Body.String())
+			}
+		})
+	}
+}

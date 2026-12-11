@@ -145,7 +145,9 @@ func credentialActiveInMFA(c *models.UserCredential) bool {
 	switch models.CredentialType(c.Type) {
 	case models.CredentialTypeTOTP:
 		return isActiveTOTPCredential(c)
-	default:
+	case models.CredentialTypeWebAuthn, models.CredentialTypePasskey:
 		return c.Enabled
+	default:
+		return false
 	}
 }
