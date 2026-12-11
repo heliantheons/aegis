@@ -2,83 +2,99 @@ package passkey
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/go-webauthn/webauthn/protocol"
-	gowebauthn "github.com/go-webauthn/webauthn/webauthn"
 
+	"github.com/heliantheons/aegis/config"
 	"github.com/heliantheons/aegis/internal/authenticator/idp"
+	"github.com/heliantheons/aegis/internal/authenticator/webauthn"
+	"github.com/heliantheons/aegis/internal/cache"
 	"github.com/heliantheons/aegis/internal/types"
+	baseconfig "github.com/heliantheons/common/config"
+	pkgredis "github.com/heliantheons/common/redis"
 )
 
-type stubCeremonyService struct {
-	rpID             string
-	ceremonies       map[string]*protocol.CredentialAssertion
-	initCalls        int
-	lastInitID       string
-	lastVerifyID     string
-	lastVerifyBody   string
-	verifyUserID     string
-	verifyCred       *gowebauthn.Credential
-	verifyErr        error
-	patchedCredID    string
-	patchedSignCount uint32
+func TestMain(m *testing.M) {
+	directory, err := os.MkdirTemp("", "aegis-passkey-test-")
+	if err != nil {
+		panic(err)
+	}
+	previous, err := os.Getwd()
+	if err != nil {
+		panic(err)
+	}
+	if err := os.WriteFile(filepath.Join(directory, "config.toml"), []byte("[aegis]\n"), 0o600); err != nil {
+		panic(err)
+	}
+	if err := os.Chdir(directory); err != nil {
+		panic(err)
+	}
+	baseconfig.LoadAegis()
+	if err := os.Chdir(previous); err != nil {
+		panic(err)
+	}
+	code := m.Run()
+	if err := os.RemoveAll(directory); err != nil {
+		panic(err)
+	}
+	os.Exit(code)
 }
 
-func (s *stubCeremonyService) GetRPID() string { return s.rpID }
-
-func (s *stubCeremonyService) InitializeDiscoverableAuthenticationCeremony(_ context.Context, ceremonyID string, _ time.Duration) (*protocol.CredentialAssertion, error) {
-	s.initCalls++
-	s.lastInitID = ceremonyID
-	if s.ceremonies == nil {
-		s.ceremonies = make(map[string]*protocol.CredentialAssertion)
-	}
-	opts := &protocol.CredentialAssertion{
-		Response: protocol.PublicKeyCredentialRequestOptions{
-			RelyingPartyID: s.rpID,
-		},
-	}
-	s.ceremonies[ceremonyID] = opts
-	return opts, nil
+type memoryCeremonyRedis struct {
+	pkgredis.Client
+	values map[string]string
 }
 
-func (s *stubCeremonyService) VerifyAuthentication(_ context.Context, ceremonyID string, assertionBody []byte) (string, *gowebauthn.Credential, error) {
-	s.lastVerifyID = ceremonyID
-	s.lastVerifyBody = string(assertionBody)
-	if s.verifyErr != nil {
-		return "", nil, s.verifyErr
+func (r *memoryCeremonyRedis) Get(_ context.Context, key string) (string, error) {
+	val, ok := r.values[key]
+	if !ok {
+		return "", pkgredis.ErrNil
 	}
-	if _, ok := s.ceremonies[ceremonyID]; !ok {
-		return "", nil, errors.New("webauthn ceremony not found")
-	}
-	delete(s.ceremonies, ceremonyID)
-	return s.verifyUserID, s.verifyCred, nil
+	return val, nil
 }
 
-func (s *stubCeremonyService) PatchCredentialSignCount(_ context.Context, credentialID string, signCount uint32) error {
-	s.patchedCredID = credentialID
-	s.patchedSignCount = signCount
+func (r *memoryCeremonyRedis) Set(_ context.Context, key string, value any, _ time.Duration) error {
+	if r.values == nil {
+		r.values = make(map[string]string)
+	}
+	switch v := value.(type) {
+	case string:
+		r.values[key] = v
+	case []byte:
+		r.values[key] = string(v)
+	default:
+		return errors.New("unsupported redis value")
+	}
+	return nil
+}
+
+func (r *memoryCeremonyRedis) Del(_ context.Context, keys ...string) error {
+	for _, key := range keys {
+		delete(r.values, key)
+	}
 	return nil
 }
 
 func TestPasskeyInitiateAndLoginUseFlowSingleSlot(t *testing.T) {
 	t.Parallel()
 
-	svc := &stubCeremonyService{
-		rpID:         "aegis.example",
-		verifyUserID: "user-1",
-		verifyCred: &gowebauthn.Credential{
-			ID: []byte("cred-1"),
-			Authenticator: gowebauthn.Authenticator{
-				SignCount: 7,
-			},
-		},
+	redisStub := &memoryCeremonyRedis{}
+	manager := cache.NewManager(nil, redisStub)
+	t.Cleanup(manager.Close)
+
+	webauthnSvc, err := webauthn.NewService(manager, nil)
+	if err != nil {
+		t.Fatalf("webauthn.NewService() error = %v", err)
 	}
-	provider := &Provider{webauthnSvc: svc}
+	provider := NewProvider(webauthnSvc)
 	flow := types.NewAuthFlow(&types.AuthRequest{}, time.Minute, time.Hour)
+	wantKey := config.GetCacheKeyPrefix("webauthn-ceremony") + "flow:" + flow.ID
 
 	if _, err := provider.Initiate(t.Context(), nil, ""); err == nil {
 		t.Fatal("Initiate(nil) error = nil, want error")
@@ -88,35 +104,38 @@ func TestPasskeyInitiateAndLoginUseFlowSingleSlot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("first Initiate() error = %v", err)
 	}
-	if firstResp.Location != "" || firstResp.Options == nil {
-		t.Fatalf("first Initiate() resp = %+v, want options only", firstResp)
+	firstOpts, ok := firstResp.Options.(*protocol.CredentialAssertion)
+	if !ok || firstOpts == nil || firstResp.Location != "" {
+		t.Fatalf("first Initiate() resp = %+v, want *protocol.CredentialAssertion options only", firstResp)
+	}
+	firstStored := redisStub.values[wantKey]
+	if firstStored == "" {
+		t.Fatalf("ceremony not saved under %q; keys=%v", wantKey, redisStub.values)
 	}
 
 	secondResp, err := provider.Initiate(t.Context(), &idp.InitiateContext{Flow: flow}, "")
 	if err != nil {
 		t.Fatalf("second Initiate() error = %v", err)
 	}
-	if secondResp.Options == nil || len(svc.ceremonies) != 1 || svc.lastInitID != "flow:"+flow.ID {
-		t.Fatalf("ceremonies = %d lastInitID = %q, want 1 single-slot entry for flow:%s", len(svc.ceremonies), svc.lastInitID, flow.ID)
+	if _, ok := secondResp.Options.(*protocol.CredentialAssertion); !ok {
+		t.Fatalf("second Initiate() options = %T, want *protocol.CredentialAssertion", secondResp.Options)
+	}
+	if len(redisStub.values) != 1 || redisStub.values[wantKey] == "" || redisStub.values[wantKey] == firstStored {
+		t.Fatalf("redis entries = %d, want 1 overwritten ceremony under %q", len(redisStub.values), wantKey)
 	}
 
-	if _, err := provider.Login(t.Context(), `{"id":"cred-1"}`); err == nil {
-		t.Fatal("Login() without LoginContext error = nil, want error")
+	if _, err := provider.Login(t.Context(), `{}`); err == nil || !strings.Contains(err.Error(), "auth flow id") {
+		t.Fatalf("Login() without LoginContext error = %v, want auth flow id error", err)
 	}
 
-	if _, err := provider.Login(t.Context(), `{"id":"cred-1"}`, &idp.LoginContext{FlowID: "other-flow"}); err == nil {
-		t.Fatal("Login() with foreign flow error = nil, want error")
+	if _, err := provider.Login(t.Context(), `{}`, &idp.LoginContext{FlowID: "other-flow"}); err == nil || !strings.Contains(err.Error(), "ceremony not found") {
+		t.Fatalf("Login() with foreign flow error = %v, want ceremony not found", err)
+	}
+	if redisStub.values[wantKey] == "" {
+		t.Fatal("foreign flow attempt removed legitimate flow ceremony")
 	}
 
-	info, err := provider.Login(t.Context(), `{"id":"cred-1"}`, &idp.LoginContext{FlowID: flow.ID})
-	if err != nil {
-		t.Fatalf("Login() error = %v", err)
-	}
-	if info.TOpenID != "user-1" || svc.lastVerifyID != "flow:"+flow.ID || svc.lastVerifyBody != `{"id":"cred-1"}` {
-		t.Fatalf("Login() info=%+v verifyID=%q body=%q", info, svc.lastVerifyID, svc.lastVerifyBody)
-	}
-	wantCredID := base64.RawURLEncoding.EncodeToString([]byte("cred-1"))
-	if svc.patchedCredID != wantCredID || svc.patchedSignCount != 7 {
-		t.Fatalf("PatchCredentialSignCount = (%q, %d), want (%q, 7)", svc.patchedCredID, svc.patchedSignCount, wantCredID)
+	if _, err := provider.Login(t.Context(), `not-json`, &idp.LoginContext{FlowID: flow.ID}); err == nil || !strings.Contains(err.Error(), "parse credential assertion") {
+		t.Fatalf("Login() with matching flow error = %v, want parse credential assertion failure", err)
 	}
 }

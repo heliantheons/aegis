@@ -6,10 +6,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"time"
-
-	"github.com/go-webauthn/webauthn/protocol"
-	gowebauthn "github.com/go-webauthn/webauthn/webauthn"
 
 	"github.com/heliantheons/aegis/internal/authenticator/idp"
 	"github.com/heliantheons/aegis/internal/authenticator/webauthn"
@@ -25,26 +21,17 @@ const (
 	flowCeremonyPrefix = "flow:"
 )
 
-type ceremonyService interface {
-	GetRPID() string
-	InitializeDiscoverableAuthenticationCeremony(ctx context.Context, ceremonyID string, ttl time.Duration) (*protocol.CredentialAssertion, error)
-	VerifyAuthentication(ctx context.Context, ceremonyID string, assertionBody []byte) (string, *gowebauthn.Credential, error)
-	PatchCredentialSignCount(ctx context.Context, credentialID string, signCount uint32) error
-}
-
 // Provider Passkey 身份提供者
 // 用于无密码登录场景（Discoverable Credentials）
 type Provider struct {
-	webauthnSvc ceremonyService
+	webauthnSvc *webauthn.Service
 }
 
 // NewProvider 创建 Passkey Provider
 func NewProvider(webauthnSvc *webauthn.Service) *Provider {
-	p := &Provider{}
-	if webauthnSvc != nil {
-		p.webauthnSvc = webauthnSvc
+	return &Provider{
+		webauthnSvc: webauthnSvc,
 	}
-	return p
 }
 
 // Type 返回 IDP 类型
