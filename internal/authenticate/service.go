@@ -113,7 +113,7 @@ func (s *Service) SaveFlow(ctx context.Context, flow *types.AuthFlow) error {
 
 // Authenticate 执行认证。
 // 调用方需先完成 flow.SetConnection 设置当前 Connection。
-// params 约定顺序：proof, principal, strategy, uid；remoteIP 通过 context 传递（helpers.WithRemoteIP）。
+// params 约定顺序：proof, principal, strategy；remoteIP 通过 context 传递（helpers.WithRemoteIP）。
 //
 // 访问控制规则：
 //   - 认证前预检账号失败状态（锁定返回 429，未完成人机验证返回 ErrCaptchaRequired）

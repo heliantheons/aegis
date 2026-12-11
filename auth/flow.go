@@ -135,7 +135,7 @@ func (h *Handler) authenticateFlow(ctx context.Context, flow *types.AuthFlow, re
 		if len(unmetRequirements(flow)) > 0 {
 			return false, nil
 		}
-		passed, err := h.authenticateSvc.Authenticate(ctx, flow, req.Proof, req.Principal, req.Strategy, req.UID)
+		passed, err := h.authenticateSvc.Authenticate(ctx, flow, req.Proof, req.Principal, req.Strategy)
 		if errors.Is(err, aegisac.ErrCaptchaRequired) {
 			return false, nil
 		}
@@ -182,7 +182,6 @@ func (h *Handler) initiateIDP(ctx context.Context, flow *types.AuthFlow, req *ID
 	}
 	return &IDPInitiateResponse{
 		Connection: req.Connection,
-		UID:        resp.UID,
 		Location:   resp.Location,
 		Options:    resp.Options,
 	}, nil

@@ -14,7 +14,7 @@ type Provider interface {
 
 	// Login 执行登录认证
 	// proof: 认证凭证（OAuth code / password / OTP code）
-	// params: appID、principal、strategy、uid（由 IDPAuthenticator 依次注入）
+	// params: appID、principal、strategy（由 IDPAuthenticator 依次注入，并附带 *LoginContext）
 	// 返回: 第三方 IDP 用户信息的通用模型
 	Login(ctx context.Context, proof string, params ...any) (*models.TUserInfo, error)
 
@@ -49,7 +49,6 @@ type Initiator interface {
 
 // InitiateResponse IDP 认证入口响应。
 type InitiateResponse struct {
-	UID      string `json:"uid,omitempty"`
 	Location string `json:"location,omitempty"`
 	Options  any    `json:"options,omitempty"`
 }
