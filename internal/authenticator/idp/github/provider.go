@@ -98,7 +98,7 @@ func (p *Provider) Initiate(ctx context.Context, initiation *idp.InitiateContext
 	if err != nil {
 		return nil, err
 	}
-	return &idp.InitiateResponse{URL: authorizationURL}, nil
+	return &idp.InitiateResponse{Location: authorizationURL}, nil
 }
 
 // Resolve 社交登录不支持通过 principal 本地查找

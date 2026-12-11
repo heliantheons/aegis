@@ -1,9 +1,13 @@
 package auth
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,8 +15,14 @@ import (
 
 	"github.com/heliantheons/aegis/config"
 	autherrors "github.com/heliantheons/aegis/errors"
+	aegisac "github.com/heliantheons/aegis/internal/accessctl"
+	"github.com/heliantheons/aegis/internal/authenticate"
+	"github.com/heliantheons/aegis/internal/authenticator"
+	"github.com/heliantheons/aegis/internal/authenticator/idp"
+	"github.com/heliantheons/aegis/internal/cache"
 	"github.com/heliantheons/aegis/internal/types"
 	"github.com/heliantheons/aegis/models"
+	pkgredis "github.com/heliantheons/common/redis"
 )
 
 func TestRespondAuthFlowHandlesPendingAndErrorOutcomes(t *testing.T) {
@@ -118,5 +128,111 @@ func TestSessionCookieNames(t *testing.T) {
 	}
 	if config.DefaultAegisSSOCookieName != "sso-token" {
 		t.Fatalf("DefaultAegisSSOCookieName = %q, want %q", config.DefaultAegisSSOCookieName, "sso-token")
+	}
+}
+
+type memoryFlowRedis struct {
+	pkgredis.Client
+	values map[string]string
+}
+
+func (r *memoryFlowRedis) Get(_ context.Context, key string) (string, error) {
+	val, ok := r.values[key]
+	if !ok {
+		return "", pkgredis.ErrNil
+	}
+	return val, nil
+}
+
+func (r *memoryFlowRedis) Set(_ context.Context, key string, value any, _ time.Duration) error {
+	if r.values == nil {
+		r.values = make(map[string]string)
+	}
+	switch v := value.(type) {
+	case string:
+		r.values[key] = v
+	case []byte:
+		r.values[key] = string(v)
+	default:
+		return errors.New("unsupported redis value")
+	}
+	return nil
+}
+
+type stubOAuthProvider struct {
+	conn string
+}
+
+func (p *stubOAuthProvider) Type() string                     { return p.conn }
+func (p *stubOAuthProvider) Prepare() *types.ConnectionConfig { return &types.ConnectionConfig{} }
+func (p *stubOAuthProvider) Initiate(_ context.Context, initiation *idp.InitiateContext, _ string) (*idp.InitiateResponse, error) {
+	u := &url.URL{
+		Scheme: "https",
+		Host:   "accounts.google.com",
+		Path:   "/o/oauth2/v2/auth",
+	}
+	q := u.Query()
+	q.Set("client_id", "google-client")
+	q.Set("redirect_uri", initiation.Transaction.RedirectURI)
+	q.Set("response_type", "code")
+	q.Set("state", initiation.Transaction.State)
+	q.Set("code_challenge", initiation.Transaction.CodeChallenge)
+	q.Set("code_challenge_method", "S256")
+	u.RawQuery = q.Encode()
+	return &idp.InitiateResponse{Location: u.String()}, nil
+}
+func (*stubOAuthProvider) Login(context.Context, string, ...any) (*models.TUserInfo, error) {
+	return nil, errors.New("not used")
+}
+func (*stubOAuthProvider) Resolve(context.Context, string) (*models.TUserInfo, error) {
+	return nil, errors.New("not used")
+}
+func (*stubOAuthProvider) FetchAdditionalInfo(context.Context, string, ...any) (*idp.AdditionalInfo, error) {
+	return nil, errors.New("not used")
+}
+
+func TestIDPsReturnsJSONLocationWithout300Redirect(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	redisStub := &memoryFlowRedis{}
+	manager := cache.NewManager(nil, redisStub)
+	t.Cleanup(manager.Close)
+
+	flow := types.NewAuthFlow(&types.AuthRequest{
+		AuthorizeRequestBase: types.AuthorizeRequestBase{ClientID: "pallas"},
+	}, time.Minute, time.Hour)
+	flow.ConnectionMap = map[string]*types.ConnectionConfig{
+		idp.TypeGoogle: {Type: types.ConnTypeIDP, Connection: idp.TypeGoogle},
+	}
+	authSvc := authenticate.NewService(manager, aegisac.NewManager(manager.Redis()))
+	if err := authSvc.SaveFlow(t.Context(), flow); err != nil {
+		t.Fatalf("SaveFlow() error = %v", err)
+	}
+
+	registry := authenticator.NewRegistry()
+	registry.Register(authenticate.NewIDPAuthenticator(&stubOAuthProvider{conn: idp.TypeGoogle}))
+
+	h := &Handler{authenticateSvc: authSvc}
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/idps", strings.NewReader(`{"connection":"google"}`))
+	c.Request.Header.Set("Content-Type", "application/json")
+	c.Request.AddCookie(&http.Cookie{Name: AuthSessionCookie, Value: flow.ID})
+
+	h.IDPs(c)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("POST /api/idps status = %d, want 200; body=%s", recorder.Code, recorder.Body.String())
+	}
+	if gotHeader := recorder.Header().Get("Location"); gotHeader != "" {
+		t.Fatalf("POST /api/idps Location header = %q, want empty", gotHeader)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	location, ok := body["location"].(string)
+	if !ok || !strings.HasPrefix(location, "https://accounts.google.com/o/oauth2/v2/auth?") || body["connection"] != idp.TypeGoogle || len(body) != 2 {
+		t.Fatalf("POST /api/idps body = %v, want only connection and google authorization location", body)
 	}
 }

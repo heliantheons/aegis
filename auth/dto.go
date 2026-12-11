@@ -63,12 +63,10 @@ type IDPInitiateRequest struct {
 
 // IDPInitiateResponse IDP 认证入口响应
 type IDPInitiateResponse struct {
-	Connection string         `json:"connection"`
-	UID        string         `json:"uid,omitempty"`
-	URL        string         `json:"url,omitempty"`
-	Action     string         `json:"action,omitempty"`
-	Params     map[string]any `json:"params,omitempty"`
-	Options    any            `json:"options,omitempty"`
+	Connection string `json:"connection"`
+	UID        string `json:"uid,omitempty"`
+	Location   string `json:"location,omitempty"`
+	Options    any    `json:"options,omitempty"`
 }
 
 // RevokeRequest 撤销请求

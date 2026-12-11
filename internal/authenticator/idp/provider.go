@@ -49,11 +49,9 @@ type Initiator interface {
 
 // InitiateResponse IDP 认证入口响应。
 type InitiateResponse struct {
-	UID     string         `json:"uid,omitempty"`
-	URL     string         `json:"url,omitempty"`
-	Action  string         `json:"action,omitempty"`
-	Params  map[string]any `json:"params,omitempty"`
-	Options any            `json:"options,omitempty"`
+	UID      string `json:"uid,omitempty"`
+	Location string `json:"location,omitempty"`
+	Options  any    `json:"options,omitempty"`
 }
 
 // AdditionalInfo 补充信息结果
