@@ -35,9 +35,10 @@ import (
 
 type refreshHermesConn struct {
 	grpc.ClientConnInterface
-	domainSeed []byte
-	svcSeed    []byte
-	userStatus int32
+	domainSeed      []byte
+	svcSeed         []byte
+	userStatus      int32
+	allowedServices []string
 }
 
 func (s *refreshHermesConn) Invoke(_ context.Context, method string, args, reply any, _ ...grpc.CallOption) error {
@@ -124,6 +125,23 @@ func (s *refreshHermesConn) Invoke(_ context.Context, method string, args, reply
 			ks.Keys = [][]byte{s.svcSeed}
 		}
 		return nil
+	case strings.HasSuffix(method, "/GetApplicationServiceRelations"):
+		req, ok := args.(*hermesv1.GetApplicationServiceRelationsRequest)
+		if !ok {
+			return fmt.Errorf("unexpected GetApplicationServiceRelations args %T", args)
+		}
+		relResp, ok := reply.(*hermesv1.ApplicationServiceRelationList)
+		if !ok {
+			return fmt.Errorf("unexpected GetApplicationServiceRelations reply %T", reply)
+		}
+		for _, svcID := range s.allowedServices {
+			relResp.Relations = append(relResp.Relations, &hermesv1.ApplicationServiceRelation{
+				AppId:     req.AppId,
+				ServiceId: svcID,
+				Relation:  "*",
+			})
+		}
+		return nil
 	default:
 		return fmt.Errorf("unexpected RPC %s", method)
 	}
@@ -138,7 +156,7 @@ func (s *refreshRedis) SAdd(_ context.Context, _ string, _ ...any) error {
 	return nil
 }
 
-func refreshFixture(t *testing.T, userStatus int32) (*Handler, *refreshRedis, *rsa.PrivateKey) {
+func refreshFixture(t *testing.T, userStatus int32, allowedServices ...string) (*Handler, *refreshRedis, *rsa.PrivateKey) {
 	t.Helper()
 	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -162,9 +180,10 @@ func refreshFixture(t *testing.T, userStatus int32) (*Handler, *refreshRedis, *r
 	svcSeed := bytes.Repeat([]byte{0x22}, 48)
 	redis := &refreshRedis{originRedis: originRedis{values: make(map[string]string)}}
 	conn := &refreshHermesConn{
-		domainSeed: domainSeed,
-		svcSeed:    svcSeed,
-		userStatus: userStatus,
+		domainSeed:      domainSeed,
+		svcSeed:         svcSeed,
+		userStatus:      userStatus,
+		allowedServices: allowedServices,
 	}
 	client := hermes.New(conn)
 	cm := cache.NewManager(client, redis)
@@ -248,7 +267,7 @@ func postRefreshToken(handler *Handler, form url.Values) *httptest.ResponseRecor
 
 func TestRefreshTokenReissuesIDTokenByScope(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	handler, redis, privateKey := refreshFixture(t, 0)
+	handler, redis, privateKey := refreshFixture(t, 0, "hermes")
 
 	seedRefreshToken(t, redis, &cache.RefreshToken{
 		Token:     "rt-with-openid",
@@ -377,7 +396,7 @@ func TestRefreshTokenReissuesIDTokenByScope(t *testing.T) {
 	})
 
 	t.Run("rejects disabled user on refresh with 400 invalid_grant", func(t *testing.T) {
-		disabledHandler, disabledRedis, _ := refreshFixture(t, 1)
+		disabledHandler, disabledRedis, _ := refreshFixture(t, 1, "hermes")
 		seedRefreshToken(t, disabledRedis, &cache.RefreshToken{
 			Token:     "rt-disabled",
 			OpenID:    "open-123",
@@ -396,11 +415,32 @@ func TestRefreshTokenReissuesIDTokenByScope(t *testing.T) {
 			t.Fatalf("disabled user status = %d body = %s, want 400 invalid_grant", rec.Code, rec.Body.String())
 		}
 	})
+
+	t.Run("rejects revoked application-service grant on refresh with 400 invalid_grant", func(t *testing.T) {
+		revokedHandler, revokedRedis, _ := refreshFixture(t, 0)
+		seedRefreshToken(t, revokedRedis, &cache.RefreshToken{
+			Token:     "rt-revoked-grant",
+			OpenID:    "open-123",
+			ClientID:  "atlas",
+			Audience:  "hermes",
+			Scope:     "openid offline_access",
+			ExpiresAt: time.Now().Add(time.Hour),
+			CreatedAt: time.Now(),
+		})
+		rec := postRefreshToken(revokedHandler, url.Values{
+			"grant_type":    {"refresh_token"},
+			"client_id":     {"atlas"},
+			"refresh_token": {"rt-revoked-grant"},
+		})
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"invalid_grant"`) {
+			t.Fatalf("revoked grant status = %d body = %s, want 400 invalid_grant", rec.Code, rec.Body.String())
+		}
+	})
 }
 
 func TestOIDCMetadataAndJWKSExposePublicCacheHeaders(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	handler, _, _ := refreshFixture(t, 0)
+	handler, _, _ := refreshFixture(t, 0, "hermes")
 
 	for _, tc := range []struct {
 		name string

@@ -634,24 +634,10 @@ func (s *Service) refreshToken(ctx context.Context, req *TokenRequest) (*TokenRe
 		return nil, err
 	}
 
-	user, err := s.userSvc.GetUser(ctx, rt.OpenID)
+	user, app, svc, err := s.loadRefreshEntities(ctx, rt)
 	if err != nil {
-		return nil, fmt.Errorf("user not found: %w", err)
+		return nil, err
 	}
-	if !user.IsActive() {
-		return nil, autherrors.NewInvalidGrant("user is disabled")
-	}
-
-	app, err := s.cache.GetApplication(ctx, rt.ClientID)
-	if err != nil {
-		return nil, fmt.Errorf("application not found: %w", err)
-	}
-
-	svc, err := s.cache.GetService(ctx, rt.Audience)
-	if err != nil {
-		return nil, fmt.Errorf("service not found: %w", err)
-	}
-
 	if err := s.extendRefreshToken(ctx, rt, &app.Application, now); err != nil {
 		return nil, err
 	}
@@ -687,6 +673,47 @@ func (s *Service) loadValidRefreshToken(ctx context.Context, rawToken, clientID 
 		return nil, autherrors.NewInvalidGrant("refresh token expired (sliding)")
 	}
 	return rt, nil
+}
+
+func (s *Service) loadRefreshEntities(
+	ctx context.Context,
+	rt *cache.RefreshToken,
+) (*models.UserWithDecrypted, *cache.ApplicationWithKey, *cache.ServiceWithKey, error) {
+	user, err := s.userSvc.GetUser(ctx, rt.OpenID)
+	if err != nil {
+		if errs.IsKind(err, errs.KindNotFound) {
+			return nil, nil, nil, autherrors.NewInvalidGrant("user not found")
+		}
+		return nil, nil, nil, fmt.Errorf("load refresh user: %w", err)
+	}
+	if !user.IsActive() {
+		return nil, nil, nil, autherrors.NewInvalidGrant("user is disabled")
+	}
+
+	app, err := s.cache.GetApplication(ctx, rt.ClientID)
+	if err != nil {
+		if errs.IsKind(err, errs.KindNotFound) {
+			return nil, nil, nil, autherrors.NewInvalidGrant("application not found")
+		}
+		return nil, nil, nil, fmt.Errorf("load refresh application: %w", err)
+	}
+
+	allowedSet, err := s.allowedServiceSet(ctx, rt.ClientID)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if !allowedSet[rt.Audience] {
+		return nil, nil, nil, autherrors.NewInvalidGrant("application is no longer authorized for service")
+	}
+
+	svc, err := s.cache.GetService(ctx, rt.Audience)
+	if err != nil {
+		if errs.IsKind(err, errs.KindNotFound) {
+			return nil, nil, nil, autherrors.NewInvalidGrant("service not found")
+		}
+		return nil, nil, nil, fmt.Errorf("load refresh service: %w", err)
+	}
+	return user, app, svc, nil
 }
 
 func (s *Service) extendRefreshToken(ctx context.Context, rt *cache.RefreshToken, app *models.Application, now time.Time) error {
