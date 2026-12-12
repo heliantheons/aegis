@@ -125,17 +125,17 @@ func TestPasskeyInitiateAndLoginUseFlowSingleSlot(t *testing.T) {
 	}
 
 	if _, err := provider.Login(t.Context(), `{}`); err == nil || !strings.Contains(err.Error(), "auth flow id") {
-		t.Fatalf("Login() without LoginContext error = %v, want auth flow id error", err)
+		t.Fatalf("Login() without flowID in context error = %v, want auth flow id error", err)
 	}
 
-	if _, err := provider.Login(t.Context(), `{}`, &idp.LoginContext{FlowID: "other-flow"}); err == nil || !strings.Contains(err.Error(), "ceremony not found") {
+	if _, err := provider.Login(idp.WithFlowID(t.Context(), "other-flow"), `{}`); err == nil || !strings.Contains(err.Error(), "ceremony not found") {
 		t.Fatalf("Login() with foreign flow error = %v, want ceremony not found", err)
 	}
 	if redisStub.values[wantKey] == "" {
 		t.Fatal("foreign flow attempt removed legitimate flow ceremony")
 	}
 
-	if _, err := provider.Login(t.Context(), `not-json`, &idp.LoginContext{FlowID: flow.ID}); err == nil || !strings.Contains(err.Error(), "parse credential assertion") {
+	if _, err := provider.Login(idp.WithFlowID(t.Context(), flow.ID), `not-json`); err == nil || !strings.Contains(err.Error(), "parse credential assertion") {
 		t.Fatalf("Login() with matching flow error = %v, want parse credential assertion failure", err)
 	}
 }

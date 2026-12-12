@@ -27,3 +27,19 @@ func TestLoginPrincipal(t *testing.T) {
 		})
 	}
 }
+
+func TestFlowIDContext(t *testing.T) {
+	t.Parallel()
+
+	ctx := WithAppID(t.Context(), "app-1")
+	ctx = WithFlowID(ctx, "flow-1")
+	if got := AppIDFromContext(ctx); got != "app-1" {
+		t.Fatalf("AppIDFromContext() = %q, want %q", got, "app-1")
+	}
+	if got := FlowIDFromContext(ctx); got != "flow-1" {
+		t.Fatalf("FlowIDFromContext() = %q, want %q", got, "flow-1")
+	}
+	if got := FlowIDFromContext(t.Context()); got != "" {
+		t.Fatalf("FlowIDFromContext(empty) = %q, want empty", got)
+	}
+}

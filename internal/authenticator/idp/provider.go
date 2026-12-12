@@ -14,7 +14,7 @@ type Provider interface {
 
 	// Login 执行登录认证
 	// proof: 认证凭证（OAuth code / password / OTP code）
-	// params: appID、principal、strategy（由 IDPAuthenticator 依次注入，并附带 *LoginContext）
+	// params: appID、principal、strategy（由 IDPAuthenticator 依次注入）；受信任的 flowID 通过 ctx 传递（WithFlowID）
 	// 返回: 第三方 IDP 用户信息的通用模型
 	Login(ctx context.Context, proof string, params ...any) (*models.TUserInfo, error)
 

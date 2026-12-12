@@ -68,12 +68,8 @@ func (a *IDPAuthenticator) Authenticate(ctx context.Context, flow *types.AuthFlo
 	if flow.Request != nil {
 		appID = flow.Request.ClientID
 	}
+	ctx = idp.WithFlowID(ctx, flow.ID)
 	extraParams := append([]any{appID}, params[1:]...)
-	extraParams = append(extraParams, &idp.LoginContext{
-		FlowID:    flow.ID,
-		Principal: extractStringParam(params, 1),
-		Strategy:  extractStringParam(params, 2),
-	})
 	connection := a.provider.Type()
 	if idp.IsOAuthRedirectConnection(connection) {
 		extraParams = append(extraParams, &idp.OAuthLoginContext{
