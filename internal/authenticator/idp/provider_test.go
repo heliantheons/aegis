@@ -11,10 +11,10 @@ func TestLoginPrincipal(t *testing.T) {
 		want   string
 		ok     bool
 	}{
-		{name: "principal follows app id", params: []any{"grafana", "user@example.com", "password", ""}, want: "user@example.com", ok: true},
-		{name: "missing principal", params: []any{"grafana"}},
-		{name: "empty principal", params: []any{"grafana", ""}},
-		{name: "non-string principal", params: []any{"grafana", 42}},
+		{name: "principal at index 0", params: []any{"user@example.com", "password"}, want: "user@example.com", ok: true},
+		{name: "missing principal", params: nil},
+		{name: "empty principal", params: []any{""}},
+		{name: "non-string principal", params: []any{42}},
 	}
 
 	for _, tt := range tests {
@@ -25,21 +25,5 @@ func TestLoginPrincipal(t *testing.T) {
 				t.Fatalf("LoginPrincipal() = (%q, %v), want (%q, %v)", got, ok, tt.want, tt.ok)
 			}
 		})
-	}
-}
-
-func TestFlowIDContext(t *testing.T) {
-	t.Parallel()
-
-	ctx := WithAppID(t.Context(), "app-1")
-	ctx = WithFlowID(ctx, "flow-1")
-	if got := AppIDFromContext(ctx); got != "app-1" {
-		t.Fatalf("AppIDFromContext() = %q, want %q", got, "app-1")
-	}
-	if got := FlowIDFromContext(ctx); got != "flow-1" {
-		t.Fatalf("FlowIDFromContext() = %q, want %q", got, "flow-1")
-	}
-	if got := FlowIDFromContext(t.Context()); got != "" {
-		t.Fatalf("FlowIDFromContext(empty) = %q, want empty", got)
 	}
 }

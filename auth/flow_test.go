@@ -181,7 +181,7 @@ func (p *stubOAuthProvider) Initiate(_ context.Context, initiation *idp.Initiate
 	u.RawQuery = q.Encode()
 	return &idp.InitiateResponse{Location: u.String()}, nil
 }
-func (*stubOAuthProvider) Login(context.Context, string, ...any) (*models.TUserInfo, error) {
+func (*stubOAuthProvider) Login(context.Context, *types.AuthFlow, string, ...any) (*models.TUserInfo, error) {
 	return nil, errors.New("not used")
 }
 func (*stubOAuthProvider) Resolve(context.Context, string) (*models.TUserInfo, error) {

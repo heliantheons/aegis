@@ -13,10 +13,11 @@ type Provider interface {
 	Type() string
 
 	// Login 执行登录认证
-	// proof: 认证凭证（OAuth code / password / OTP code）
-	// params: appID、principal、strategy（由 IDPAuthenticator 依次注入）；受信任的 flowID 通过 ctx 传递（WithFlowID）
+	// flow: 当前认证流程上下文（只读访问 ID、Request、ConnectionMap、Extra 等）
+	// proof: 认证凭证（OAuth code / password / OTP code / WebAuthn assertion）
+	// params: 调用方按需平铺传入的附加参数（如 principal、strategy）
 	// 返回: 第三方 IDP 用户信息的通用模型
-	Login(ctx context.Context, proof string, params ...any) (*models.TUserInfo, error)
+	Login(ctx context.Context, flow *types.AuthFlow, proof string, params ...any) (*models.TUserInfo, error)
 
 	// Resolve 通过 principal 查找用户信息（不验证凭证）
 	// 用于 delegate 验证成功后，填充被委托 IDP 的身份信息
@@ -32,12 +33,12 @@ type Provider interface {
 	Prepare() *types.ConnectionConfig
 }
 
-// LoginPrincipal returns the principal injected by IDPAuthenticator.
+// LoginPrincipal returns the principal passed as the first extra login param.
 func LoginPrincipal(params ...any) (string, bool) {
-	if len(params) < 2 {
+	if len(params) < 1 {
 		return "", false
 	}
-	principal, ok := params[1].(string)
+	principal, ok := params[0].(string)
 	return principal, ok && principal != ""
 }
 

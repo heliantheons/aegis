@@ -40,14 +40,13 @@ func (*Provider) Type() string {
 }
 
 // Login 执行 Passkey 登录。
+// flow: 当前 AuthFlow（用 flow.ID 定位当前流程绑定的 ceremony）
 // proof: WebAuthn assertion JSON
-// 通过 IDPAuthenticator 注入到 ctx 的 flowID 定位当前 AuthFlow 绑定的 ceremony。
-func (p *Provider) Login(ctx context.Context, proof string, _ ...any) (*models.TUserInfo, error) {
-	flowID := idp.FlowIDFromContext(ctx)
-	if flowID == "" {
+func (p *Provider) Login(ctx context.Context, flow *types.AuthFlow, proof string, _ ...any) (*models.TUserInfo, error) {
+	if flow == nil || flow.ID == "" {
 		return nil, errors.New("auth flow id is required")
 	}
-	return p.verify(ctx, flowID, proof)
+	return p.verify(ctx, flow.ID, proof)
 }
 
 // Initiate 按当前 AuthFlow 单槽覆写初始化 Passkey discoverable ceremony。

@@ -409,9 +409,9 @@ POST /auth/challenge/:cid
 POST /auth/login { connection: "passkey", proof: assertionJSON }
   → Handler: 从 auth-session 获取 AuthFlow，设置当前 connection
   → authenticateSvc.Authenticate()
-      → 从 Registry 获取 "passkey" → IDPAuthenticator（通过 ctx 注入 flowID）
-      → 调用 passkey.Provider.Login()
-          → 按当前 flow_id（flow:<flow_id>）恢复 WebAuthn ceremony
+      → 从 Registry 获取 "passkey" → IDPAuthenticator
+      → 调用 passkey.Provider.Login(ctx, flow, proof, ...)
+          → 按当前 flow.ID（flow:<flow_id>）恢复 WebAuthn ceremony
           → 验证 assertion 签名、origin、rpId、challenge 和 signCount
           → 从 credential 反查用户 OpenID
           → 返回 UserInfo
@@ -423,7 +423,7 @@ POST /auth/login { connection: "passkey", proof: assertionJSON }
 ```
 LoginRequest {
   connection: "passkey"       → flow.SetConnection("passkey")
-  proof:      assertionJSON    → passkey.Provider.Login(idp.WithFlowID(ctx, flow.ID), proof, ...)
+  proof:      assertionJSON    → passkey.Provider.Login(ctx, flow, proof, ...)
 }
 ```
 
