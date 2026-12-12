@@ -623,61 +623,130 @@ func (s *Service) exchangeAuthorizationCode(ctx context.Context, req *TokenReque
 }
 
 func (s *Service) refreshToken(ctx context.Context, req *TokenRequest) (*TokenResponse, error) {
-	// 1. 获取 refresh token
-	rt, err := s.cache.GetRefreshToken(ctx, req.RefreshToken)
+	now := time.Now()
+	rt, err := s.loadValidRefreshToken(ctx, req.RefreshToken, req.ClientID, now)
+	if err != nil {
+		return nil, err
+	}
+
+	scope, err := resolveRefreshScope(rt.Scope, req.Scope)
+	if err != nil {
+		return nil, err
+	}
+
+	user, app, svc, err := s.loadRefreshEntities(ctx, rt)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.extendRefreshToken(ctx, rt, &app.Application, now); err != nil {
+		return nil, err
+	}
+
+	// 生成新的 access token；scope 包含 openid 时同步刷新 id_token（OIDC Core 12.2）
+	tokenResp, err := s.generateAccessToken(ctx, &app.Application, &svc.Service, user, rt.OpenID, scope)
+	if err != nil {
+		return nil, err
+	}
+	if parseScopeSet(scope)[ScopeOpenID] {
+		idTokenStr, err := s.issueIDToken(ctx, &app.Application, user, scope, "")
+		if err != nil {
+			return nil, err
+		}
+		tokenResp.IDToken = idTokenStr
+	}
+	tokenResp.RefreshToken = rt.Token
+	return tokenResp, nil
+}
+
+func (s *Service) loadValidRefreshToken(ctx context.Context, rawToken, clientID string, now time.Time) (*cache.RefreshToken, error) {
+	rt, err := s.cache.GetRefreshToken(ctx, rawToken)
 	if err != nil {
 		return nil, autherrors.NewInvalidGrant("invalid refresh token")
 	}
-
-	// 2. 验证 client_id
-	if req.ClientID != rt.ClientID {
+	if clientID != rt.ClientID {
 		return nil, autherrors.NewInvalidGrant("client_id mismatch")
 	}
-
-	now := time.Now()
 	if rt.MaxExpiresAt != nil && now.After(*rt.MaxExpiresAt) {
 		return nil, autherrors.NewInvalidGrant("refresh token expired (absolute)")
 	}
 	if now.After(rt.ExpiresAt) {
 		return nil, autherrors.NewInvalidGrant("refresh token expired (sliding)")
 	}
+	return rt, nil
+}
 
-	// 3. 获取用户、应用、服务信息
+func (s *Service) loadRefreshEntities(
+	ctx context.Context,
+	rt *cache.RefreshToken,
+) (*models.UserWithDecrypted, *cache.ApplicationWithKey, *cache.ServiceWithKey, error) {
 	user, err := s.userSvc.GetUser(ctx, rt.OpenID)
 	if err != nil {
-		return nil, fmt.Errorf("user not found: %w", err)
+		if errs.IsKind(err, errs.KindNotFound) {
+			return nil, nil, nil, autherrors.NewInvalidGrant("user not found")
+		}
+		return nil, nil, nil, fmt.Errorf("load refresh user: %w", err)
+	}
+	if !user.IsActive() {
+		return nil, nil, nil, autherrors.NewInvalidGrant("user is disabled")
 	}
 
 	app, err := s.cache.GetApplication(ctx, rt.ClientID)
 	if err != nil {
-		return nil, fmt.Errorf("application not found: %w", err)
+		if errs.IsKind(err, errs.KindNotFound) {
+			return nil, nil, nil, autherrors.NewInvalidGrant("application not found")
+		}
+		return nil, nil, nil, fmt.Errorf("load refresh application: %w", err)
+	}
+
+	allowedSet, err := s.allowedServiceSet(ctx, rt.ClientID)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if !allowedSet[rt.Audience] {
+		return nil, nil, nil, autherrors.NewInvalidGrant("application is no longer authorized for service")
 	}
 
 	svc, err := s.cache.GetService(ctx, rt.Audience)
 	if err != nil {
-		return nil, fmt.Errorf("service not found: %w", err)
+		if errs.IsKind(err, errs.KindNotFound) {
+			return nil, nil, nil, autherrors.NewInvalidGrant("service not found")
+		}
+		return nil, nil, nil, fmt.Errorf("load refresh service: %w", err)
 	}
+	return user, app, svc, nil
+}
 
-	// 4. 沉寂延长：更新 rt.ExpiresAt，不超过绝对过期
+func (s *Service) extendRefreshToken(ctx context.Context, rt *cache.RefreshToken, app *models.Application, now time.Time) error {
 	sliding := uintSecToDuration(app.RefreshTokenExpiresIn)
-	if sliding > 0 {
-		newExpiresAt := now.Add(sliding)
-		if rt.MaxExpiresAt != nil && newExpiresAt.After(*rt.MaxExpiresAt) {
-			newExpiresAt = *rt.MaxExpiresAt
-		}
-		rt.ExpiresAt = newExpiresAt
-		if err := s.cache.SetRefreshToken(ctx, rt); err != nil {
-			return nil, fmt.Errorf("extend refresh token: %w", err)
-		}
+	if sliding <= 0 {
+		return nil
 	}
+	newExpiresAt := now.Add(sliding)
+	if rt.MaxExpiresAt != nil && newExpiresAt.After(*rt.MaxExpiresAt) {
+		newExpiresAt = *rt.MaxExpiresAt
+	}
+	rt.ExpiresAt = newExpiresAt
+	if err := s.cache.SetRefreshToken(ctx, rt); err != nil {
+		return fmt.Errorf("extend refresh token: %w", err)
+	}
+	return nil
+}
 
-	// 5. 生成新的 access token
-	tokenResp, err := s.generateAccessToken(ctx, &app.Application, &svc.Service, user, rt.OpenID, rt.Scope)
-	if err != nil {
-		return nil, err
+func resolveRefreshScope(grantedScope, requestedScope string) (string, error) {
+	if strings.TrimSpace(requestedScope) == "" {
+		return grantedScope, nil
 	}
-	tokenResp.RefreshToken = rt.Token
-	return tokenResp, nil
+	requested := helpers.ParseScopes(requestedScope)
+	if len(requested) == 0 {
+		return grantedScope, nil
+	}
+	granted := parseScopeSet(grantedScope)
+	for _, sc := range requested {
+		if !granted[sc] {
+			return "", autherrors.NewInvalidScope("requested scope exceeds granted scope")
+		}
+	}
+	return strings.Join(requested, " "), nil
 }
 
 // generateTokens 生成 token（用于授权码交换）
@@ -769,22 +838,32 @@ func (s *Service) generateAccessToken(
 
 // generateIDToken 使用独立的 OIDC JWT 签发路径，aud 为登录客户端。
 func (s *Service) generateIDToken(ctx context.Context, flow *types.AuthFlow) (string, error) {
-	idTokenExpiresIn := uintSecToDuration(flow.Application.IDTokenExpiresIn)
+	return s.issueIDToken(ctx, flow.Application, flow.User, strings.Join(flow.GrantedScopes, " "), flow.Request.Nonce)
+}
+
+func (s *Service) issueIDToken(
+	ctx context.Context,
+	app *models.Application,
+	user *models.UserWithDecrypted,
+	scope string,
+	nonce string,
+) (string, error) {
+	idTokenExpiresIn := uintSecToDuration(app.IDTokenExpiresIn)
 	if idTokenExpiresIn == 0 {
-		idTokenExpiresIn = time.Hour
+		idTokenExpiresIn = 24 * time.Hour
 	}
-	claims := token.NewIDTokenClaims(flow.User.OpenID, flow.Application.AppID, idTokenExpiresIn)
-	claims.Nonce = flow.Request.Nonce
-	scopes := parseScopeSet(strings.Join(flow.GrantedScopes, " "))
+	claims := token.NewIDTokenClaims(user.OpenID, app.AppID, idTokenExpiresIn)
+	claims.Nonce = nonce
+	scopes := parseScopeSet(scope)
 	if scopes[ScopeProfile] {
-		claims.Nickname = flow.User.GetNickname()
-		claims.Picture = flow.User.GetPicture()
+		claims.Nickname = user.GetNickname()
+		claims.Picture = user.GetPicture()
 	}
 	if scopes[ScopeEmail] {
-		claims.Email = flow.User.GetEmail()
+		claims.Email = user.GetEmail()
 	}
 	if scopes[ScopePhone] {
-		claims.PhoneNumber = flow.User.GetPhone()
+		claims.PhoneNumber = user.GetPhone()
 	}
 	return s.tokenSvc.IssueIDToken(ctx, claims)
 }
@@ -952,7 +1031,10 @@ func (s *Service) generateMultiAudienceTokens(
 			return nil, err
 		}
 
-		scope := audienceScope.GetScope()
+		scope := strings.TrimSpace(audienceScope.GetScope())
+		if scope == "" {
+			scope = strings.Join(flow.GrantedScopes, " ")
+		}
 
 		// 签发 access token
 		tokenResp, err := s.generateAccessToken(ctx, flow.Application, &svc.Service, flow.User, flow.User.OpenID, scope)

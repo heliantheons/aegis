@@ -19,6 +19,7 @@ const (
 	// 400 Bad Request
 	CodeInvalidRequest     = "invalid_request"
 	CodeInvalidGrant       = "invalid_grant"
+	CodeInvalidScope       = "invalid_scope"
 	CodeInvalidClient      = "invalid_client"
 	CodeInvalidCredentials = "invalid_credentials"
 	CodeClientNotFound     = "client_not_found"
@@ -121,6 +122,10 @@ func NewInvalidRequestf(format string, args ...any) *AuthError {
 
 func NewInvalidGrant(description string) *AuthError {
 	return New(http.StatusBadRequest, CodeInvalidGrant, description)
+}
+
+func NewInvalidScope(description string) *AuthError {
+	return New(http.StatusBadRequest, CodeInvalidScope, description)
 }
 
 func NewInvalidClient(description string) *AuthError {

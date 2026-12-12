@@ -20,6 +20,7 @@ import (
 // Discovery 返回标准 OpenID Provider 配置。
 func (h *Handler) Discovery(c *gin.Context) {
 	issuer := config.GetIssuer()
+	c.Header("Cache-Control", "public, max-age=300")
 	c.JSON(http.StatusOK, gin.H{
 		"issuer":                                issuer,
 		"authorization_endpoint":                config.GetEndpoint() + "/authorize",
@@ -45,6 +46,7 @@ func (h *Handler) JWKS(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "server_error"})
 		return
 	}
+	c.Header("Cache-Control", "public, max-age=300")
 	c.JSON(http.StatusOK, keys)
 }
 
