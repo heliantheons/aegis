@@ -99,7 +99,7 @@ func (s *Service) InitializeRegistration(ctx context.Context, user *models.UserW
 
 	ceremonyID := types.GenerateChallengeID()
 	if err := s.cache.SaveWebAuthnCeremony(ctx, &cache.WebAuthnCeremony{
-		ID:          ceremonyID,
+		ID:          ceremonyKey(OperationRegistration, ceremonyID),
 		Operation:   OperationRegistration,
 		OpenID:      user.OpenID,
 		SessionData: session,
@@ -117,7 +117,11 @@ func (s *Service) InitializeRegistration(ctx context.Context, user *models.UserW
 
 // CompleteRegistration 完成注册，验证 attestation 并返回可保存的 WebAuthn credential。
 func (s *Service) CompleteRegistration(ctx context.Context, ceremonyID string, r *http.Request) (*webauthn.Credential, error) {
-	ceremony, err := s.cache.GetWebAuthnCeremony(ctx, ceremonyID)
+	if ceremonyID == "" {
+		return nil, fmt.Errorf("ceremony id is required")
+	}
+	key := ceremonyKey(OperationRegistration, ceremonyID)
+	ceremony, err := s.cache.GetWebAuthnCeremony(ctx, key)
 	if err != nil {
 		return nil, err
 	}
@@ -149,7 +153,7 @@ func (s *Service) CompleteRegistration(ctx context.Context, ceremonyID string, r
 		return nil, fmt.Errorf("complete registration failed: %w", err)
 	}
 
-	if err := s.cache.DeleteWebAuthnCeremony(ctx, ceremonyID); err != nil {
+	if err := s.cache.DeleteWebAuthnCeremony(ctx, key); err != nil {
 		logger.Warnf("[WebAuthn] DeleteWebAuthnCeremony failed after registration: %v", err)
 	}
 
@@ -159,10 +163,13 @@ func (s *Service) CompleteRegistration(ctx context.Context, ceremonyID string, r
 	return credential, nil
 }
 
-// ==================== 登录流程 ====================
+// ==================== 认证流程（已知用户 Factor / Challenge） ====================
 
-// InitializeAuthenticationCeremony creates assertion options and stores WebAuthn ceremony data.
-func (s *Service) InitializeAuthenticationCeremony(ctx context.Context, ceremonyID string, user *models.UserWithDecrypted, existingCredentials []*StoredWebAuthnCredential, ttl time.Duration) (*protocol.CredentialAssertion, error) {
+// InitializeAuthentication 初始化已知用户的 WebAuthn 认证，生成 assertion options 并按业务 id 保存 ceremony。
+func (s *Service) InitializeAuthentication(ctx context.Context, id string, user *models.UserWithDecrypted, existingCredentials []*StoredWebAuthnCredential, ttl time.Duration) (*protocol.CredentialAssertion, error) {
+	if id == "" {
+		return nil, fmt.Errorf("ceremony id is required")
+	}
 	if user == nil {
 		return nil, fmt.Errorf("user is required")
 	}
@@ -193,7 +200,7 @@ func (s *Service) InitializeAuthenticationCeremony(ctx context.Context, ceremony
 		ttl = DefaultWebAuthnCeremonyTTL
 	}
 	if err := s.cache.SaveWebAuthnCeremony(ctx, &cache.WebAuthnCeremony{
-		ID:          ceremonyID,
+		ID:          ceremonyKey(OperationLogin, id),
 		Operation:   OperationLogin,
 		OpenID:      user.OpenID,
 		SessionData: session,
@@ -201,40 +208,106 @@ func (s *Service) InitializeAuthenticationCeremony(ctx context.Context, ceremony
 		return nil, err
 	}
 
-	logger.Infof("[WebAuthn] InitializeAuthentication success - OpenID: %s, CeremonyID: %s", user.OpenID, ceremonyID)
+	logger.Infof("[WebAuthn] InitializeAuthentication success - OpenID: %s, ID: %s", user.OpenID, id)
 	return options, nil
 }
 
-// InitializeDiscoverableAuthenticationCeremony creates discoverable login options and stores WebAuthn ceremony data.
-func (s *Service) InitializeDiscoverableAuthenticationCeremony(ctx context.Context, ceremonyID string, ttl time.Duration) (*protocol.CredentialAssertion, error) {
+// CompleteAuthentication 完成已知用户的 WebAuthn 认证，验证 assertion、消费 ceremony 并更新签名计数。
+func (s *Service) CompleteAuthentication(ctx context.Context, id string, assertionBody []byte) (*webauthn.Credential, error) {
+	if id == "" {
+		return nil, fmt.Errorf("ceremony id is required")
+	}
+	key := ceremonyKey(OperationLogin, id)
+	ceremony, err := s.cache.GetWebAuthnCeremony(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	if ceremony.Operation != OperationLogin {
+		return nil, fmt.Errorf("invalid webauthn ceremony operation")
+	}
+
+	parsedResponse, err := protocol.ParseCredentialRequestResponseBytes(assertionBody)
+	if err != nil {
+		return nil, fmt.Errorf("parse credential assertion failed: %w", err)
+	}
+
+	if ceremony.OpenID == "" {
+		return nil, fmt.Errorf("openid not found in session")
+	}
+
+	user, err := s.cache.GetUser(ctx, ceremony.OpenID)
+	if err != nil {
+		return nil, fmt.Errorf("user not found: %w", err)
+	}
+
+	existingCreds, err := s.getUserWebAuthnCredentials(ctx, user.OpenID)
+	if err != nil {
+		return nil, fmt.Errorf("get credentials failed: %w", err)
+	}
+
+	credentials := make([]webauthn.Credential, 0, len(existingCreds))
+	for _, cred := range existingCreds {
+		credentials = append(credentials, cred.ToWebAuthnCredential())
+	}
+
+	credential, err := s.webauthn.ValidateLogin(NewUser(user, credentials), *ceremony.SessionData, parsedResponse)
+	if err != nil {
+		logger.Errorf("[WebAuthn] CompleteAuthentication failed: %v", err)
+		return nil, fmt.Errorf("validate login failed: %w", err)
+	}
+
+	if err := s.cache.DeleteWebAuthnCeremony(ctx, key); err != nil {
+		logger.Warnf("[WebAuthn] DeleteWebAuthnCeremony failed after authentication: %v", err)
+	}
+	s.patchSignCount(ctx, credential)
+
+	logger.Infof("[WebAuthn] CompleteAuthentication success - OpenID: %s", ceremony.OpenID)
+	return credential, nil
+}
+
+// ==================== 无密码发现式登录（Passkey IDP） ====================
+
+// InitializeDiscoverableLogin 初始化 Passkey 无密码登录，按业务 id（如 flow.ID）单槽保存 ceremony。
+func (s *Service) InitializeDiscoverableLogin(ctx context.Context, id string, ttl time.Duration) (*protocol.CredentialAssertion, error) {
+	if id == "" {
+		return nil, fmt.Errorf("ceremony id is required")
+	}
+
 	options, session, err := s.webauthn.BeginDiscoverableLogin(
 		webauthn.WithUserVerification(protocol.VerificationPreferred),
 	)
 	if err != nil {
-		logger.Errorf("[WebAuthn] InitializeDiscoverableAuthentication failed: %v", err)
-		return nil, fmt.Errorf("initialize discoverable authentication failed: %w", err)
+		logger.Errorf("[WebAuthn] InitializeDiscoverableLogin failed: %v", err)
+		return nil, fmt.Errorf("initialize discoverable login failed: %w", err)
 	}
 
 	if ttl <= 0 {
 		ttl = DefaultWebAuthnCeremonyTTL
 	}
 	if err := s.cache.SaveWebAuthnCeremony(ctx, &cache.WebAuthnCeremony{
-		ID:          ceremonyID,
+		ID:          ceremonyKey(OperationDiscoverableLogin, id),
 		Operation:   OperationDiscoverableLogin,
 		SessionData: session,
 	}, ttl); err != nil {
 		return nil, err
 	}
 
-	logger.Infof("[WebAuthn] InitializeDiscoverableAuthentication success - CeremonyID: %s", ceremonyID)
+	logger.Infof("[WebAuthn] InitializeDiscoverableLogin success - ID: %s", id)
 	return options, nil
 }
 
-// VerifyAuthentication 验证 assertion 并返回认证出的用户与凭证。
-func (s *Service) VerifyAuthentication(ctx context.Context, ceremonyID string, assertionBody []byte) (string, *webauthn.Credential, error) {
-	ceremony, err := s.cache.GetWebAuthnCeremony(ctx, ceremonyID)
+// CompleteDiscoverableLogin 完成 Passkey 无密码登录，反查用户、验签、消费 ceremony 并更新签名计数。
+func (s *Service) CompleteDiscoverableLogin(ctx context.Context, id string, assertionBody []byte) (string, *webauthn.Credential, error) {
+	if id == "" {
+		return "", nil, fmt.Errorf("ceremony id is required")
+	}
+	key := ceremonyKey(OperationDiscoverableLogin, id)
+	ceremony, err := s.cache.GetWebAuthnCeremony(ctx, key)
 	if err != nil {
 		return "", nil, err
+	}
+	if ceremony.Operation != OperationDiscoverableLogin {
+		return "", nil, fmt.Errorf("invalid webauthn ceremony operation")
 	}
 
 	parsedResponse, err := protocol.ParseCredentialRequestResponseBytes(assertionBody)
@@ -242,54 +315,46 @@ func (s *Service) VerifyAuthentication(ctx context.Context, ceremonyID string, a
 		return "", nil, fmt.Errorf("parse credential assertion failed: %w", err)
 	}
 
-	var openid string
-	var credential *webauthn.Credential
-
-	if ceremony.Operation == OperationDiscoverableLogin {
-		credential, err = s.verifyDiscoverableAuthentication(ctx, ceremony.SessionData, parsedResponse)
-		if err != nil {
-			return "", nil, err
-		}
-		openid, err = s.GetOpenIDByCredentialID(ctx, base64.RawURLEncoding.EncodeToString(credential.ID))
-		if err != nil {
-			return "", nil, fmt.Errorf("user not found for credential: %w", err)
-		}
-	} else {
-		openid = ceremony.OpenID
-		if openid == "" {
-			return "", nil, fmt.Errorf("openid not found in session")
-		}
-
-		user, err := s.cache.GetUser(ctx, openid)
-		if err != nil {
-			return "", nil, fmt.Errorf("user not found: %w", err)
-		}
-
-		existingCreds, err := s.getUserWebAuthnCredentials(ctx, user.OpenID)
-		if err != nil {
-			return "", nil, fmt.Errorf("get credentials failed: %w", err)
-		}
-
-		credentials := make([]webauthn.Credential, 0, len(existingCreds))
-		for _, cred := range existingCreds {
-			credentials = append(credentials, cred.ToWebAuthnCredential())
-		}
-
-		webauthnUser := NewUser(user, credentials)
-
-		credential, err = s.webauthn.ValidateLogin(webauthnUser, *ceremony.SessionData, parsedResponse)
-		if err != nil {
-			logger.Errorf("[WebAuthn] ValidateLogin failed: %v", err)
-			return "", nil, fmt.Errorf("validate login failed: %w", err)
-		}
+	credentialID := base64.RawURLEncoding.EncodeToString(parsedResponse.RawID)
+	openid, err := s.GetOpenIDByCredentialID(ctx, credentialID)
+	if err != nil {
+		return "", nil, fmt.Errorf("credential not found: %w", err)
 	}
 
-	if err := s.cache.DeleteWebAuthnCeremony(ctx, ceremonyID); err != nil {
-		logger.Warnf("[WebAuthn] DeleteWebAuthnCeremony failed after login: %v", err)
+	user, err := s.cache.GetUser(ctx, openid)
+	if err != nil {
+		return "", nil, fmt.Errorf("user not found: %w", err)
 	}
 
-	logger.Infof("[WebAuthn] VerifyAuthentication success - OpenID: %s", openid)
+	existingCreds, err := s.getUserWebAuthnCredentials(ctx, user.OpenID)
+	if err != nil {
+		return "", nil, fmt.Errorf("get credentials failed: %w", err)
+	}
 
+	credentials := make([]webauthn.Credential, 0, len(existingCreds))
+	for _, cred := range existingCreds {
+		credentials = append(credentials, cred.ToWebAuthnCredential())
+	}
+
+	webauthnUser := NewUser(user, credentials)
+	credential, err := s.webauthn.ValidateDiscoverableLogin(
+		func(_, _ []byte) (webauthn.User, error) {
+			return webauthnUser, nil
+		},
+		*ceremony.SessionData,
+		parsedResponse,
+	)
+	if err != nil {
+		logger.Errorf("[WebAuthn] CompleteDiscoverableLogin failed: %v", err)
+		return "", nil, fmt.Errorf("validate discoverable login failed: %w", err)
+	}
+
+	if err := s.cache.DeleteWebAuthnCeremony(ctx, key); err != nil {
+		logger.Warnf("[WebAuthn] DeleteWebAuthnCeremony failed after discoverable login: %v", err)
+	}
+	s.patchSignCount(ctx, credential)
+
+	logger.Infof("[WebAuthn] CompleteDiscoverableLogin success - OpenID: %s", openid)
 	return openid, credential, nil
 }
 
@@ -361,43 +426,18 @@ func (s *Service) getUserWebAuthnCredentials(ctx context.Context, openid string)
 	return result, nil
 }
 
-// verifyDiscoverableAuthentication verifies a discoverable WebAuthn authentication assertion.
-func (s *Service) verifyDiscoverableAuthentication(ctx context.Context, session *webauthn.SessionData, parsedResponse *protocol.ParsedCredentialAssertionData) (*webauthn.Credential, error) {
-	credentialID := base64.RawURLEncoding.EncodeToString(parsedResponse.RawID)
-	openid, err := s.GetOpenIDByCredentialID(ctx, credentialID)
-	if err != nil {
-		return nil, fmt.Errorf("credential not found: %w", err)
+func ceremonyKey(operation, id string) string {
+	return operation + ":" + id
+}
+
+func (s *Service) patchSignCount(ctx context.Context, credential *webauthn.Credential) {
+	if credential == nil || s.credentials == nil {
+		return
 	}
-
-	user, err := s.cache.GetUser(ctx, openid)
-	if err != nil {
-		return nil, fmt.Errorf("user not found: %w", err)
+	credentialID := base64.RawURLEncoding.EncodeToString(credential.ID)
+	if err := s.PatchCredentialSignCount(ctx, credentialID, credential.Authenticator.SignCount); err != nil {
+		logger.Warnf("[WebAuthn] PatchCredentialSignCount failed: %v", err)
 	}
-
-	existingCreds, err := s.getUserWebAuthnCredentials(ctx, user.OpenID)
-	if err != nil {
-		return nil, fmt.Errorf("get credentials failed: %w", err)
-	}
-
-	credentials := make([]webauthn.Credential, 0, len(existingCreds))
-	for _, cred := range existingCreds {
-		credentials = append(credentials, cred.ToWebAuthnCredential())
-	}
-
-	webauthnUser := NewUser(user, credentials)
-
-	credential, err := s.webauthn.ValidateDiscoverableLogin(
-		func(rawID, userHandle []byte) (webauthn.User, error) {
-			return webauthnUser, nil
-		},
-		*session,
-		parsedResponse,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("validate discoverable login failed: %w", err)
-	}
-
-	return credential, nil
 }
 
 // credentialsToExclusions 将凭证转换为排除列表

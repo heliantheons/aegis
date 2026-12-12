@@ -3,7 +3,6 @@ package passkey
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 
@@ -11,14 +10,11 @@ import (
 	"github.com/heliantheons/aegis/internal/authenticator/webauthn"
 	"github.com/heliantheons/aegis/internal/types"
 	"github.com/heliantheons/aegis/models"
-	"github.com/heliantheons/common/logger"
 )
 
 const (
 	// TypePasskey Passkey IDP 类型标识
 	TypePasskey = "passkey"
-
-	flowCeremonyPrefix = "flow:"
 )
 
 // Provider Passkey 身份提供者
@@ -46,7 +42,19 @@ func (p *Provider) Login(ctx context.Context, flow *types.AuthFlow, proof string
 	if flow == nil || flow.ID == "" {
 		return nil, errors.New("auth flow id is required")
 	}
-	return p.verify(ctx, flow.ID, proof)
+	if proof == "" {
+		return nil, errors.New("webauthn assertion is required")
+	}
+
+	userID, _, err := p.webauthnSvc.CompleteDiscoverableLogin(ctx, flow.ID, []byte(proof))
+	if err != nil {
+		return nil, fmt.Errorf("passkey authentication failed: %w", err)
+	}
+
+	return &models.TUserInfo{
+		TOpenID: userID,
+		RawData: fmt.Sprintf(`{"user_id":"%s","type":"passkey"}`, userID),
+	}, nil
 }
 
 // Initiate 按当前 AuthFlow 单槽覆写初始化 Passkey discoverable ceremony。
@@ -54,9 +62,9 @@ func (p *Provider) Initiate(ctx context.Context, initiation *idp.InitiateContext
 	if initiation == nil || initiation.Flow == nil || initiation.Flow.ID == "" {
 		return nil, errors.New("passkey initiation context is incomplete")
 	}
-	options, err := p.webauthnSvc.InitializeDiscoverableAuthenticationCeremony(
+	options, err := p.webauthnSvc.InitializeDiscoverableLogin(
 		ctx,
-		flowCeremonyID(initiation.Flow.ID),
+		initiation.Flow.ID,
 		webauthn.DefaultWebAuthnCeremonyTTL,
 	)
 	if err != nil {
@@ -83,35 +91,4 @@ func (p *Provider) Prepare() *types.ConnectionConfig {
 		Connection: TypePasskey,
 		Identifier: p.webauthnSvc.GetRPID(),
 	}
-}
-
-func (p *Provider) verify(ctx context.Context, flowID, proof string) (*models.TUserInfo, error) {
-	if flowID == "" {
-		return nil, errors.New("auth flow id is required")
-	}
-	if proof == "" {
-		return nil, errors.New("webauthn assertion is required")
-	}
-
-	userID, credential, err := p.webauthnSvc.VerifyAuthentication(ctx, flowCeremonyID(flowID), []byte(proof))
-	if err != nil {
-		logger.Errorf("[Passkey] VerifyAuthentication failed: %v", err)
-		return nil, fmt.Errorf("passkey authentication failed: %w", err)
-	}
-
-	if credential != nil {
-		credentialID := base64.RawURLEncoding.EncodeToString(credential.ID)
-		if err := p.webauthnSvc.PatchCredentialSignCount(ctx, credentialID, credential.Authenticator.SignCount); err != nil {
-			logger.Warnf("[Passkey] PatchCredentialSignCount failed: %v", err)
-		}
-	}
-
-	return &models.TUserInfo{
-		TOpenID: userID,
-		RawData: fmt.Sprintf(`{"user_id":"%s","type":"passkey"}`, userID),
-	}, nil
-}
-
-func flowCeremonyID(flowID string) string {
-	return flowCeremonyPrefix + flowID
 }

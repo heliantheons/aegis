@@ -2,7 +2,6 @@ package factor
 
 import (
 	"context"
-	"encoding/base64"
 	"fmt"
 	"net/mail"
 
@@ -10,7 +9,6 @@ import (
 	"github.com/heliantheons/aegis/internal/types"
 	"github.com/heliantheons/aegis/models"
 	"github.com/heliantheons/aegis/rpc/hermes"
-	"github.com/heliantheons/common/logger"
 )
 
 // WebAuthnProvider WebAuthn 认证因子 Provider
@@ -52,7 +50,7 @@ func (p *WebAuthnProvider) Initiate(ctx context.Context, challenge *types.Challe
 		return fmt.Errorf("list webauthn credentials: %w", err)
 	}
 
-	options, err := p.webauthnSvc.InitializeAuthenticationCeremony(ctx, challenge.ID, user, existingCredentials, challenge.ExpiresIn())
+	options, err := p.webauthnSvc.InitializeAuthentication(ctx, challenge.ID, user, existingCredentials, challenge.ExpiresIn())
 	if err != nil {
 		return err
 	}
@@ -71,19 +69,8 @@ func (p *WebAuthnProvider) Verify(ctx context.Context, challenge *types.Challeng
 		return false, fmt.Errorf("challenge_id is required")
 	}
 
-	// 完成 WebAuthn 验证（从 proof 解析 assertion，不依赖 *http.Request）
-	_, credential, err := p.webauthnSvc.VerifyAuthentication(ctx, challenge.ID, []byte(proof))
-	if err != nil {
-		logger.Errorf("[WebAuthn Factor] VerifyAuthentication failed: %v", err)
+	if _, err := p.webauthnSvc.CompleteAuthentication(ctx, challenge.ID, []byte(proof)); err != nil {
 		return false, fmt.Errorf("webauthn verification failed: %w", err)
-	}
-
-	// 更新凭证签名计数
-	if credential != nil {
-		credentialID := base64.RawURLEncoding.EncodeToString(credential.ID)
-		if err := p.webauthnSvc.PatchCredentialSignCount(ctx, credentialID, credential.Authenticator.SignCount); err != nil {
-			logger.Warnf("[WebAuthn Factor] PatchCredentialSignCount failed: %v", err)
-		}
 	}
 
 	return true, nil

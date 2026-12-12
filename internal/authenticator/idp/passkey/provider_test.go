@@ -94,7 +94,7 @@ func TestPasskeyInitiateAndLoginUseFlowSingleSlot(t *testing.T) {
 	}
 	provider := NewProvider(webauthnSvc)
 	flow := types.NewAuthFlow(&types.AuthRequest{}, time.Minute, time.Hour)
-	wantKey := config.GetCacheKeyPrefix("webauthn-ceremony") + "flow:" + flow.ID
+	wantKey := config.GetCacheKeyPrefix("webauthn-ceremony") + webauthn.OperationDiscoverableLogin + ":" + flow.ID
 
 	if _, err := provider.Initiate(t.Context(), nil, ""); err == nil {
 		t.Fatal("Initiate(nil) error = nil, want error")

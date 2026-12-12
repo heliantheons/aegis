@@ -411,7 +411,7 @@ POST /auth/login { connection: "passkey", proof: assertionJSON }
   → authenticateSvc.Authenticate()
       → 从 Registry 获取 "passkey" → IDPAuthenticator
       → 调用 passkey.Provider.Login(ctx, flow, proof, ...)
-          → 按当前 flow.ID（flow:<flow_id>）恢复 WebAuthn ceremony
+          → webauthnSvc.CompleteDiscoverableLogin(ctx, flow.ID, proof) 按当前 flow.ID 恢复 ceremony
           → 验证 assertion 签名、origin、rpId、challenge 和 signCount
           → 从 credential 反查用户 OpenID
           → 返回 UserInfo
