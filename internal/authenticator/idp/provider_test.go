@@ -11,10 +11,10 @@ func TestLoginPrincipal(t *testing.T) {
 		want   string
 		ok     bool
 	}{
-		{name: "principal follows app id", params: []any{"grafana", "user@example.com", "password", ""}, want: "user@example.com", ok: true},
-		{name: "missing principal", params: []any{"grafana"}},
-		{name: "empty principal", params: []any{"grafana", ""}},
-		{name: "non-string principal", params: []any{"grafana", 42}},
+		{name: "principal at index 0", params: []any{"user@example.com", "password"}, want: "user@example.com", ok: true},
+		{name: "missing principal", params: nil},
+		{name: "empty principal", params: []any{""}},
+		{name: "non-string principal", params: []any{42}},
 	}
 
 	for _, tt := range tests {

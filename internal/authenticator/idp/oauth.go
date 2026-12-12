@@ -31,12 +31,6 @@ type InitiateContext struct {
 	Transaction *OAuthTransaction
 }
 
-// OAuthLoginContext carries server-side PKCE material into a Provider during callback completion.
-type OAuthLoginContext struct {
-	RedirectURI  string
-	CodeVerifier string
-}
-
 // NewOAuthTransaction creates state and an S256 PKCE pair for one upstream authorization request.
 func NewOAuthTransaction(flowID, connection, redirectURI string) (*OAuthTransaction, error) {
 	if flowID == "" || connection == "" || redirectURI == "" {
@@ -85,14 +79,4 @@ func randomBase64URL(size int) (string, error) {
 // The connection name is the discriminator; no transport-level mode field is involved.
 func IsOAuthRedirectConnection(connection string) bool {
 	return connection == TypeGoogle || connection == TypeGithub
-}
-
-// OAuthLoginContextFromParams finds callback-only OAuth material appended by IDPAuthenticator.
-func OAuthLoginContextFromParams(params []any) *OAuthLoginContext {
-	for i := len(params) - 1; i >= 0; i-- {
-		if value, ok := params[i].(*OAuthLoginContext); ok {
-			return value
-		}
-	}
-	return nil
 }

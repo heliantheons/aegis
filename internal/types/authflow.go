@@ -448,9 +448,17 @@ func (f *AuthFlow) SetExtra(key, value string) {
 	f.Extra[key] = value
 }
 
+// ClientID 返回当前流程关联的应用 ID（flow 或 Request 为空时返回空字符串）。
+func (f *AuthFlow) ClientID() string {
+	if f == nil || f.Request == nil {
+		return ""
+	}
+	return f.Request.ClientID
+}
+
 // GetExtra 获取额外数据
 func (f *AuthFlow) GetExtra(key string) string {
-	if f.Extra == nil {
+	if f == nil || f.Extra == nil {
 		return ""
 	}
 	return f.Extra[key]

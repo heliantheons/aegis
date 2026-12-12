@@ -63,21 +63,8 @@ func (a *IDPAuthenticator) Authenticate(ctx context.Context, flow *types.AuthFlo
 		return false, autherrors.NewInvalidRequest("proof must be a string")
 	}
 
-	// 将 appID 作为第一个 extraParam 传递给 provider，用于动态解析 IDP 密钥
-	appID := ""
-	if flow.Request != nil {
-		appID = flow.Request.ClientID
-	}
-	extraParams := append([]any{appID}, params[1:]...)
 	connection := a.provider.Type()
-	if idp.IsOAuthRedirectConnection(connection) {
-		extraParams = append(extraParams, &idp.OAuthLoginContext{
-			RedirectURI:  flow.GetExtra(types.ExtraKeyOAuthRedirectURI),
-			CodeVerifier: flow.GetExtra(types.ExtraKeyOAuthCodeVerifier),
-		})
-	}
-
-	userInfo, err := a.provider.Login(ctx, proof, extraParams...)
+	userInfo, err := a.provider.Login(ctx, flow, proof, params[1:]...)
 	if err != nil {
 		if connection == idp.TypeUser || connection == idp.TypeStaff {
 			return false, autherrors.NewInvalidCredentials("authentication failed")

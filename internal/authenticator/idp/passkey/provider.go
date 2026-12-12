@@ -3,14 +3,13 @@ package passkey
 
 import (
 	"context"
-	"encoding/base64"
+	"errors"
 	"fmt"
 
 	"github.com/heliantheons/aegis/internal/authenticator/idp"
 	"github.com/heliantheons/aegis/internal/authenticator/webauthn"
 	"github.com/heliantheons/aegis/internal/types"
 	"github.com/heliantheons/aegis/models"
-	"github.com/heliantheons/common/logger"
 )
 
 const (
@@ -37,39 +36,53 @@ func (*Provider) Type() string {
 }
 
 // Login 执行 Passkey 登录。
+// flow: 当前 AuthFlow（用 flow.ID 定位当前流程绑定的 ceremony）
 // proof: WebAuthn assertion JSON
-// params[0]: appID（由 IDPAuthenticator 注入，Passkey 不使用）
-// params[1]: principal（忽略）
-// params[2]: strategy（忽略）
-// params[3]: uid（由 Initiate 返回的 ceremony uid）
-func (p *Provider) Login(ctx context.Context, proof string, params ...any) (*models.TUserInfo, error) {
-	uid := stringParam(params, 3)
-	if uid == "" {
-		return nil, fmt.Errorf("uid is required")
+func (p *Provider) Login(ctx context.Context, flow *types.AuthFlow, proof string, _ ...any) (*models.TUserInfo, error) {
+	if flow == nil || flow.ID == "" {
+		return nil, errors.New("auth flow id is required")
 	}
-	return p.verify(ctx, uid, proof)
+	if proof == "" {
+		return nil, errors.New("webauthn assertion is required")
+	}
+
+	userID, _, err := p.webauthnSvc.CompleteDiscoverableLogin(ctx, flow.ID, []byte(proof))
+	if err != nil {
+		return nil, fmt.Errorf("passkey authentication failed: %w", err)
+	}
+
+	return &models.TUserInfo{
+		TOpenID: userID,
+		RawData: fmt.Sprintf(`{"user_id":"%s","type":"passkey"}`, userID),
+	}, nil
 }
 
-// Initiate 初始化 Passkey discoverable ceremony。
-func (p *Provider) Initiate(ctx context.Context, _ *idp.InitiateContext, _ string) (*idp.InitiateResponse, error) {
-	options, err := p.InitializeLogin(ctx)
+// Initiate 按当前 AuthFlow 单槽覆写初始化 Passkey discoverable ceremony。
+func (p *Provider) Initiate(ctx context.Context, initiation *idp.InitiateContext, _ string) (*idp.InitiateResponse, error) {
+	if initiation == nil || initiation.Flow == nil || initiation.Flow.ID == "" {
+		return nil, errors.New("passkey initiation context is incomplete")
+	}
+	options, err := p.webauthnSvc.InitializeDiscoverableLogin(
+		ctx,
+		initiation.Flow.ID,
+		webauthn.DefaultWebAuthnCeremonyTTL,
+	)
 	if err != nil {
 		return nil, err
 	}
 	return &idp.InitiateResponse{
-		UID:     options.CeremonyID,
-		Options: options.Options,
+		Options: options,
 	}, nil
 }
 
 // Resolve Passkey 不支持通过 principal 本地查找
 func (*Provider) Resolve(_ context.Context, _ string) (*models.TUserInfo, error) {
-	return nil, fmt.Errorf("passkey provider does not support resolve")
+	return nil, errors.New("passkey provider does not support resolve")
 }
 
 // FetchAdditionalInfo Passkey 不支持获取额外信息
-func (*Provider) FetchAdditionalInfo(_ context.Context, _ string, _ ...any) (*idp.AdditionalInfo, error) {
-	return nil, fmt.Errorf("passkey does not support fetching additional info")
+func (*Provider) FetchAdditionalInfo(_ context.Context, infoType string, _ ...any) (*idp.AdditionalInfo, error) {
+	return nil, fmt.Errorf("passkey does not support fetching %s", infoType)
 }
 
 // Prepare 准备前端配置
@@ -78,56 +91,4 @@ func (p *Provider) Prepare() *types.ConnectionConfig {
 		Connection: TypePasskey,
 		Identifier: p.webauthnSvc.GetRPID(),
 	}
-}
-
-// InitializeLogin 初始化 Passkey 登录流程
-// 返回 WebAuthn options 供前端使用
-func (p *Provider) InitializeLogin(ctx context.Context) (*webauthn.AuthenticationOptions, error) {
-	ceremonyID := types.GenerateChallengeID()
-	options, err := p.webauthnSvc.InitializeDiscoverableAuthenticationCeremony(ctx, ceremonyID, webauthn.DefaultWebAuthnCeremonyTTL)
-	if err != nil {
-		return nil, err
-	}
-	return &webauthn.AuthenticationOptions{
-		Options:    options,
-		CeremonyID: ceremonyID,
-	}, nil
-}
-
-func (p *Provider) verify(ctx context.Context, uid, proof string) (*models.TUserInfo, error) {
-	if uid == "" {
-		return nil, fmt.Errorf("uid is required")
-	}
-	if proof == "" {
-		return nil, fmt.Errorf("webauthn assertion is required")
-	}
-
-	userID, credential, err := p.webauthnSvc.VerifyAuthentication(ctx, uid, []byte(proof))
-	if err != nil {
-		logger.Errorf("[Passkey] VerifyAuthentication failed: %v", err)
-		return nil, fmt.Errorf("passkey authentication failed: %w", err)
-	}
-
-	if credential != nil {
-		credentialID := base64.RawURLEncoding.EncodeToString(credential.ID)
-		if err := p.webauthnSvc.PatchCredentialSignCount(ctx, credentialID, credential.Authenticator.SignCount); err != nil {
-			logger.Warnf("[Passkey] PatchCredentialSignCount failed: %v", err)
-		}
-	}
-
-	return &models.TUserInfo{
-		TOpenID: userID,
-		RawData: fmt.Sprintf(`{"user_id":"%s","type":"passkey","uid":"%s"}`, userID, uid),
-	}, nil
-}
-
-func stringParam(params []any, index int) string {
-	if len(params) <= index {
-		return ""
-	}
-	value, ok := params[index].(string)
-	if !ok {
-		return ""
-	}
-	return value
 }

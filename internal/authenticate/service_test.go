@@ -116,7 +116,7 @@ func TestAuthenticationFailuresAreCountedButSystemErrorsAreNot(t *testing.T) {
 			registry.Register(&authenticationStub{success: tt.success, err: tt.err})
 			ac := &loginACStub{}
 			svc := &Service{ac: ac}
-			success, err := svc.Authenticate(t.Context(), passwordFlow(), "proof", "Alice@example.com", "password", "uid")
+			success, err := svc.Authenticate(t.Context(), passwordFlow(), "proof", "Alice@example.com", "password")
 			if success != tt.success || !errors.Is(err, tt.err) || ac.strikeCalls != tt.strikes || ac.resetCalls != tt.resets {
 				t.Fatalf("Authenticate() = %v, %v; strikes=%d resets=%d, want %v, %v; strikes=%d resets=%d",
 					success, err, ac.strikeCalls, ac.resetCalls, tt.success, tt.err, tt.strikes, tt.resets)

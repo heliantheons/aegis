@@ -260,7 +260,7 @@ Value 中不设置 `registered`。读取逻辑使用 `localStorage.getItem(key) 
 ```
 1. POST /auth/idps
    { connection: "passkey" }
-   -> { connection: "passkey", uid, options }
+   -> { connection: "passkey", options }
 
 2. 前端执行 WebAuthn
    convertToPublicKeyOptions(options)
@@ -268,8 +268,8 @@ Value 中不设置 `registered`。读取逻辑使用 `localStorage.getItem(key) 
    convertAssertionResponse()
 
 3. POST /auth/login
-   { connection: "passkey", uid, proof: assertionJSON }
-   -> { location: redirect_uri?code=xxx }
+   { connection: "passkey", proof: assertionJSON }
+   -> 300 Location: redirect_uri?code=xxx
 ```
 
 ### 6.4 遮盖层组件结构与交互设计
@@ -406,12 +406,12 @@ POST /auth/challenge/:cid
 #### Passkey Login 阶段
 
 ```
-POST /auth/login { connection: "passkey", uid, proof: assertionJSON }
-  → Handler: 获取 AuthFlow，设置当前 connection
+POST /auth/login { connection: "passkey", proof: assertionJSON }
+  → Handler: 从 auth-session 获取 AuthFlow，设置当前 connection
   → authenticateSvc.Authenticate()
       → 从 Registry 获取 "passkey" → IDPAuthenticator
-      → 调用 passkey.Provider.Login()
-          → 用 uid 恢复 WebAuthn ceremony
+      → 调用 passkey.Provider.Login(ctx, flow, proof, ...)
+          → webauthnSvc.CompleteDiscoverableLogin(ctx, flow.ID, proof) 按当前 flow.ID 恢复 ceremony
           → 验证 assertion 签名、origin、rpId、challenge 和 signCount
           → 从 credential 反查用户 OpenID
           → 返回 UserInfo
@@ -423,8 +423,7 @@ POST /auth/login { connection: "passkey", uid, proof: assertionJSON }
 ```
 LoginRequest {
   connection: "passkey"       → flow.SetConnection("passkey")
-  uid:        ceremony uid     → passkey.Provider.Login(ctx, proof, ..., uid)
-  proof:      assertionJSON    → passkey.Provider.Login(ctx, proof, ..., uid)
+  proof:      assertionJSON    → passkey.Provider.Login(ctx, flow, proof, ...)
 }
 ```
 

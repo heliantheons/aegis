@@ -42,21 +42,14 @@ func (*Provider) Type() string {
 }
 
 // Login 用授权码换取用户信息
+// flow: 当前 AuthFlow（提供 appID 与 OAuth PKCE 回调上下文）
 // proof: OAuth authorization code
-// params[0]: appID (string) — 用于动态解析 IDP 密钥
-func (p *Provider) Login(ctx context.Context, proof string, params ...any) (*models.TUserInfo, error) {
+func (p *Provider) Login(ctx context.Context, flow *types.AuthFlow, proof string, _ ...any) (*models.TUserInfo, error) {
 	if proof == "" {
 		return nil, errors.New("code is required")
 	}
 
-	appID := ""
-	if len(params) > 0 {
-		if v, ok := params[0].(string); ok {
-			appID = v
-		}
-	}
-
-	clientID, clientSecret, err := p.cache.GetIDPKey(ctx, appID, idp.TypeGithub)
+	clientID, clientSecret, err := p.cache.GetIDPKey(ctx, flow.ClientID(), idp.TypeGithub)
 	if err != nil {
 		return nil, fmt.Errorf("解析 GitHub IDP 密钥失败: %w", err)
 	}
@@ -65,12 +58,8 @@ func (p *Provider) Login(ctx context.Context, proof string, params ...any) (*mod
 	logger.Infof("[GitHub] 处理 OAuth 回调")
 
 	// 第一步：用 code 换取 access_token
-	redirectURI := ""
-	codeVerifier := ""
-	if oauthCtx := idp.OAuthLoginContextFromParams(params); oauthCtx != nil {
-		redirectURI = oauthCtx.RedirectURI
-		codeVerifier = oauthCtx.CodeVerifier
-	}
+	redirectURI := flow.GetExtra(types.ExtraKeyOAuthRedirectURI)
+	codeVerifier := flow.GetExtra(types.ExtraKeyOAuthCodeVerifier)
 	accessToken, err := p.getAccessToken(ctx, code, clientID, clientSecret, redirectURI, codeVerifier)
 	if err != nil {
 		return nil, err
@@ -98,7 +87,7 @@ func (p *Provider) Initiate(ctx context.Context, initiation *idp.InitiateContext
 	if err != nil {
 		return nil, err
 	}
-	return &idp.InitiateResponse{URL: authorizationURL}, nil
+	return &idp.InitiateResponse{Location: authorizationURL}, nil
 }
 
 // Resolve 社交登录不支持通过 principal 本地查找

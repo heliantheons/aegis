@@ -292,17 +292,13 @@ func (h *Handler) IDPs(c *gin.Context) {
 		h.respondFlow(c, flow, false)
 		return
 	}
-	initiation, providerURL, err := h.initiateIDP(ctx, flow, &req)
+	initiation, err := h.initiateIDP(ctx, flow, &req)
 	if errors.Is(err, aegisac.ErrCaptchaRequired) {
 		h.respondFlow(c, flow, false)
 		return
 	}
 	if err != nil {
 		h.errorResponse(c, err)
-		return
-	}
-	if providerURL != "" {
-		actionRedirect(c, providerURL)
 		return
 	}
 	c.JSON(http.StatusOK, initiation)

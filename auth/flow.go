@@ -135,7 +135,7 @@ func (h *Handler) authenticateFlow(ctx context.Context, flow *types.AuthFlow, re
 		if len(unmetRequirements(flow)) > 0 {
 			return false, nil
 		}
-		passed, err := h.authenticateSvc.Authenticate(ctx, flow, req.Proof, req.Principal, req.Strategy, req.UID)
+		passed, err := h.authenticateSvc.Authenticate(ctx, flow, req.Proof, req.Principal, req.Strategy)
 		if errors.Is(err, aegisac.ErrCaptchaRequired) {
 			return false, nil
 		}
@@ -149,38 +149,42 @@ func (h *Handler) authenticateFlow(ctx context.Context, flow *types.AuthFlow, re
 	return cfg.Type == types.ConnTypeIDP && len(unmetRequirements(flow)) == 0, nil
 }
 
-func (h *Handler) initiateIDP(ctx context.Context, flow *types.AuthFlow, req *IDPInitiateRequest) (*IDPInitiateResponse, string, error) {
+func (h *Handler) initiateIDP(ctx context.Context, flow *types.AuthFlow, req *IDPInitiateRequest) (*IDPInitiateResponse, error) {
 	initiator, err := h.idpInitiator(req.Connection)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	initiation := &idp.InitiateContext{Flow: flow}
 	if idp.IsOAuthRedirectConnection(req.Connection) {
 		initiation.Transaction, err = idp.NewOAuthTransaction(flow.ID, req.Connection, config.GetIDPRedirectURI(req.Connection))
 		if err != nil {
-			return nil, "", fmt.Errorf("oauth transaction initialization: %w", err)
+			return nil, fmt.Errorf("oauth transaction initialization: %w", err)
 		}
 	}
 	resp, err := initiator.Initiate(ctx, initiation, req.Strategy)
 	if err != nil {
-		return nil, "", fmt.Errorf("idp initiate: %w", err)
+		return nil, fmt.Errorf("idp initiate: %w", err)
 	}
 	if idp.IsOAuthRedirectConnection(req.Connection) {
-		if resp.URL == "" {
-			return nil, "", errs.Internal(errors.New("oauth authorization URL is empty"))
+		if resp.Location == "" {
+			return nil, errs.Internal(errors.New("oauth authorization URL is empty"))
 		}
-		if err := validateOAuthAuthorizationURL(flow.Connection, resp.URL, initiation.Transaction); err != nil {
-			return nil, "", fmt.Errorf("oauth authorization URL is invalid: %w", err)
+		if err := validateOAuthAuthorizationURL(flow.Connection, resp.Location, initiation.Transaction); err != nil {
+			return nil, fmt.Errorf("oauth authorization URL is invalid: %w", err)
 		}
 		if err := h.authenticateSvc.SaveOAuthTransaction(ctx, initiation.Transaction, config.GetOAuthStateExpiresIn()); err != nil {
-			return nil, "", fmt.Errorf("save oauth transaction: %w", err)
+			return nil, fmt.Errorf("save oauth transaction: %w", err)
 		}
-		return nil, resp.URL, nil
+		return &IDPInitiateResponse{
+			Connection: req.Connection,
+			Location:   resp.Location,
+		}, nil
 	}
 	return &IDPInitiateResponse{
-		Connection: req.Connection, UID: resp.UID, URL: resp.URL,
-		Action: resp.Action, Params: resp.Params, Options: resp.Options,
-	}, "", nil
+		Connection: req.Connection,
+		Location:   resp.Location,
+		Options:    resp.Options,
+	}, nil
 }
 
 func (h *Handler) linkIdentifiedUser(ctx context.Context, flow *types.AuthFlow) error {

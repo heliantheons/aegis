@@ -41,22 +41,15 @@ func (p *MPProvider) Type() string {
 	return idp.TypeTTMP
 }
 
-// Exchange 用授权码换取用户信息
+// Login 用授权码换取用户信息
+// flow: 当前 AuthFlow（提供 appID 用于动态解析 IDP 密钥）
 // proof: 小程序 login code
-// params[0]: appID (string) — 用于动态解析 IDP 密钥
-func (p *MPProvider) Login(ctx context.Context, proof string, params ...any) (*models.TUserInfo, error) {
+func (p *MPProvider) Login(ctx context.Context, flow *types.AuthFlow, proof string, _ ...any) (*models.TUserInfo, error) {
 	if proof == "" {
 		return nil, errors.New("code is required")
 	}
 
-	appID := ""
-	if len(params) > 0 {
-		if v, ok := params[0].(string); ok {
-			appID = v
-		}
-	}
-
-	ttAppID, ttAppSecret, err := p.cache.GetIDPKey(ctx, appID, idp.TypeTTMP)
+	ttAppID, ttAppSecret, err := p.cache.GetIDPKey(ctx, flow.ClientID(), idp.TypeTTMP)
 	if err != nil {
 		return nil, fmt.Errorf("解析抖音小程序 IDP 密钥失败: %w", err)
 	}
