@@ -13,12 +13,14 @@ import (
 	tokendef "github.com/heliantheons/aegis-go/utilities/token"
 	"github.com/heliantheons/aegis/config"
 	"github.com/heliantheons/aegis/internal/cache"
+	"github.com/heliantheons/common/async"
 )
 
 // Service is the token service that handles issuing and verifying all token types.
 type Service struct {
 	issuer string
 	cache  *cache.Manager
+	pool   *async.Pool
 
 	domainSignProvider   key.Provider // clientID → domain PrivateKey (signing)
 	domainVerifyProvider key.Provider // clientID → domain PublicKey[] (verification)
@@ -42,10 +44,12 @@ func NewService(
 	domainVerifyProvider key.Provider,
 	serviceKeyProvider key.Provider,
 	appVerifyProvider key.Provider,
+	pool *async.Pool,
 ) *Service {
 	return &Service{
 		issuer:               config.GetIssuer(),
 		cache:                cache,
+		pool:                 pool,
 		domainSignProvider:   domainSignProvider,
 		domainVerifyProvider: domainVerifyProvider,
 		serviceKeyProvider:   serviceKeyProvider,
