@@ -12,6 +12,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/heliantheons/aegis/config"
+	"github.com/heliantheons/aegis/models"
 )
 
 // IDTokenClaims 是面向登录客户端的 OIDC 身份声明，与 PASETO 访问令牌分离。
@@ -100,6 +101,34 @@ func (s *Service) IssueIDToken(ctx context.Context, claims IDTokenClaims) (strin
 		return "", fmt.Errorf("签发 OIDC ID Token 失败: %w", err)
 	}
 	return encoded, nil
+}
+
+// IssueUserIDToken 按应用配置与已授 scope 构建并签发 OIDC ID Token。
+func (s *Service) IssueUserIDToken(
+	ctx context.Context,
+	app *models.Application,
+	user *models.UserWithDecrypted,
+	scope string,
+	nonce string,
+) (string, error) {
+	idTokenExpiresIn := uintSecToDuration(app.IDTokenExpiresIn)
+	if idTokenExpiresIn == 0 {
+		idTokenExpiresIn = 24 * time.Hour
+	}
+	claims := NewIDTokenClaims(user.OpenID, app.AppID, idTokenExpiresIn)
+	claims.Nonce = nonce
+	scopes := parseScopeSet(scope)
+	if scopes[ScopeProfile] {
+		claims.Nickname = user.GetNickname()
+		claims.Picture = user.GetPicture()
+	}
+	if scopes[ScopeEmail] {
+		claims.Email = user.GetEmail()
+	}
+	if scopes[ScopePhone] {
+		claims.PhoneNumber = user.GetPhone()
+	}
+	return s.IssueIDToken(ctx, claims)
 }
 
 // NewIDTokenClaims 构建具有标准时间语义的 OIDC 身份声明。

@@ -24,6 +24,7 @@ import (
 	"github.com/heliantheons/aegis/internal/cache"
 	"github.com/heliantheons/aegis/internal/provision"
 	hermesv1 "github.com/heliantheons/aegis/internal/rpc/hermes/v1"
+	"github.com/heliantheons/aegis/internal/token"
 	"github.com/heliantheons/aegis/rpc/hermes"
 	pkgredis "github.com/heliantheons/common/redis"
 )
@@ -112,9 +113,11 @@ func originFixture(t *testing.T) (*Handler, *originRedis, *originHermesConn) {
 	client := hermes.New(conn)
 	manager := cache.NewManager(client, redis)
 	t.Cleanup(manager.Close)
+	tokenSvc := token.NewService(manager, nil, nil, nil, nil, nil)
 	return &Handler{
 		provisionSvc: provision.NewService(manager),
-		authorizeSvc: authorize.NewService(manager, client, nil, nil, nil, time.Minute),
+		authorizeSvc: authorize.NewService(manager, client, nil, tokenSvc, time.Minute),
+		tokenSvc:     tokenSvc,
 	}, redis, conn
 }
 

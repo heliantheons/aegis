@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/heliantheons/aegis-go/utilities/key"
-	tokendef "github.com/heliantheons/aegis-go/utilities/token"
 	"github.com/heliantheons/aegis/auth"
 	"github.com/heliantheons/aegis/config"
 	aegisac "github.com/heliantheons/aegis/internal/accessctl"
@@ -56,8 +55,13 @@ func initializeAegis(hermesClient *hermes.Client, cacheManager *cache.Manager) (
 		return nil, fmt.Errorf("加载必需密钥失败: %w", err)
 	}
 
+	pool, err := async.NewPool(64)
+	if err != nil {
+		return nil, err
+	}
+
 	domainSign, domainVerify, serviceKey, appVerify := initKeyProviders(cacheManager)
-	tokenSvc := token.NewService(cacheManager, domainSign, domainVerify, serviceKey, appVerify)
+	tokenSvc := token.NewService(cacheManager, domainSign, domainVerify, serviceKey, appVerify, pool)
 	logger.Info("[Auth] Token Service 初始化完成")
 
 	emailSender, err := initMailSender()
@@ -76,15 +80,10 @@ func initializeAegis(hermesClient *hermes.Client, cacheManager *cache.Manager) (
 
 	registry := initRegistry(hermesClient, cacheManager, emailSender, mfaSvc.TOTP(), webauthnSvc, captchaVerifier, ac, tokenSvc)
 
-	pool, err := async.NewPool(64)
-	if err != nil {
-		return nil, err
-	}
-
 	provisionSvc := provision.NewService(cacheManager)
 	userService := user.NewService(cacheManager, hermesClient)
 	authenticateSvc := authenticate.NewService(cacheManager, ac)
-	authorizeSvc := authorize.NewService(cacheManager, hermesClient, userService, tokenSvc, pool, 5*time.Minute)
+	authorizeSvc := authorize.NewService(cacheManager, hermesClient, userService, tokenSvc, 5*time.Minute)
 	challengeSvc := challenge.NewService(cacheManager, registry, ac)
 	profileHandler := profile.NewHandler(hermesClient, mfaSvc)
 
@@ -289,13 +288,7 @@ func initEventPublisher(pool *async.Pool, tokenIssuer tokenIssuer) (events.Publi
 	}
 	if tokenIssuer != nil {
 		opts = append(opts, commoneventing.WithTokenProvider(func(ctx context.Context) (string, error) {
-			sat := tokendef.NewClaimsBuilder().
-				Issuer(tokenIssuer.GetIssuer()).
-				ClientID(clientID).
-				Audience(audience).
-				ExpiresIn(2 * time.Minute).
-				Build(tokendef.NewServiceAccessTokenBuilder())
-			return tokenIssuer.Issue(ctx, sat)
+			return tokenIssuer.IssueServiceAccessToken(ctx, clientID, audience, "", 2*time.Minute)
 		}))
 	}
 	bus, err := commoneventing.NewFromConfig(config.Cfg(), source, opts...)
@@ -317,8 +310,7 @@ func initEventPublisher(pool *async.Pool, tokenIssuer tokenIssuer) (events.Publi
 }
 
 type tokenIssuer interface {
-	GetIssuer() string
-	Issue(ctx context.Context, t tokendef.Token) (string, error)
+	IssueServiceAccessToken(ctx context.Context, clientID, audience, scope string, expiresIn time.Duration) (string, error)
 }
 
 func verifyOptionalDependency(ctx context.Context, name string, verify func(context.Context) error) bool {

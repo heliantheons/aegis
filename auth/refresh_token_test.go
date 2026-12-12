@@ -230,10 +230,10 @@ func refreshFixture(t *testing.T, userStatus int32, allowedServices ...string) (
 		}
 		return out, nil
 	})
-	tokenSvc := token.NewService(cm, domainSign, domainVerify, svcKey, nil)
+	tokenSvc := token.NewService(cm, domainSign, domainVerify, svcKey, nil, nil)
 	userSvc := user.NewService(cm, client)
 	provisionSvc := provision.NewService(cm)
-	authorizeSvc := authorize.NewService(cm, client, userSvc, tokenSvc, nil, time.Minute)
+	authorizeSvc := authorize.NewService(cm, client, userSvc, tokenSvc, time.Minute)
 	return &Handler{
 		provisionSvc: provisionSvc,
 		authorizeSvc: authorizeSvc,

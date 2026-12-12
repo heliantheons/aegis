@@ -189,8 +189,8 @@ func newClientCredsHandler(t *testing.T) (*Handler, []byte, []byte) {
 		return out, nil
 	})
 
-	tokenSvc := token.NewService(cm, domainSign, domainVerify, svcKey, appVerify)
-	authSvc := authorize.NewService(cm, hermesClient, nil, tokenSvc, nil, time.Minute)
+	tokenSvc := token.NewService(cm, domainSign, domainVerify, svcKey, appVerify, nil)
+	authSvc := authorize.NewService(cm, hermesClient, nil, tokenSvc, time.Minute)
 	h := &Handler{
 		provisionSvc: provision.NewService(cm),
 		authorizeSvc: authSvc,

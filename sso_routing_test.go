@@ -16,7 +16,6 @@ import (
 	aegisservice "github.com/heliantheons/aegis-go/service"
 	"github.com/heliantheons/aegis-go/utilities/key"
 	tokendef "github.com/heliantheons/aegis-go/utilities/token"
-	"github.com/heliantheons/aegis/internal/authorize"
 	"github.com/heliantheons/aegis/internal/cache"
 	hermesv1 "github.com/heliantheons/aegis/internal/rpc/hermes/v1"
 	"github.com/heliantheons/aegis/internal/token"
@@ -118,7 +117,7 @@ func TestUnifiedSSOAndSATKeyRouting(t *testing.T) {
 
 	for _, order := range []string{"SSO first", "SAT first"} {
 		t.Run(order, func(t *testing.T) {
-			svc := token.NewService(cm, domainSign, domainVerify, serviceKey, appVerify)
+			svc := token.NewService(cm, domainSign, domainVerify, serviceKey, appVerify, nil)
 			sso := tokendef.NewClaimsBuilder().Issuer(token.SSOIssuer).ClientID(token.SSOClientID).
 				Audience(token.SSOAudience).ExpiresIn(time.Hour).
 				Build(token.NewSSOTokenBuilder().Identity("platform", "open_123"))
@@ -143,9 +142,9 @@ func TestUnifiedSSOAndSATKeyRouting(t *testing.T) {
 					}
 				} else {
 					// Keryx verifies the SAT with the same domain keys exposed by /api/pubkeys.
-					publicKeys, err := authorize.NewService(cm, hermesClient, nil, svc, nil, time.Minute).GetPublicKey(ctx, "aegis")
+					publicKeys, err := svc.GetPublicKeys(ctx, "aegis")
 					if err != nil {
-						t.Fatalf("GetPublicKey(aegis) error = %v", err)
+						t.Fatalf("GetPublicKeys(aegis) error = %v", err)
 					}
 					pub, err := base64.StdEncoding.DecodeString(publicKeys.Main.PublicKey)
 					if err != nil {
@@ -191,7 +190,7 @@ func TestUnifiedSSOAndSATKeyRouting(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		svc := token.NewService(cm, domainSign, domainVerify, serviceKey, appVerify)
+		svc := token.NewService(cm, domainSign, domainVerify, serviceKey, appVerify, nil)
 		if _, err := svc.Verify(ctx, raw); err == nil {
 			t.Fatal("legacy SSO token unexpectedly verified with domain keys")
 		}

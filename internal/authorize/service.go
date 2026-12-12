@@ -2,11 +2,9 @@ package authorize
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
@@ -16,7 +14,6 @@ import (
 	"github.com/go-json-experiment/json"
 
 	tokendef "github.com/heliantheons/aegis-go/utilities/token"
-	"github.com/heliantheons/aegis/config"
 	autherrors "github.com/heliantheons/aegis/errors"
 	"github.com/heliantheons/aegis/internal/cache"
 	"github.com/heliantheons/aegis/internal/token"
@@ -24,7 +21,6 @@ import (
 	"github.com/heliantheons/aegis/internal/user"
 	"github.com/heliantheons/aegis/models"
 	"github.com/heliantheons/aegis/rpc/hermes"
-	"github.com/heliantheons/common/async"
 	"github.com/heliantheons/common/errs"
 	"github.com/heliantheons/common/helpers"
 	"github.com/heliantheons/common/logger"
@@ -36,7 +32,6 @@ type Service struct {
 	hermes   *hermes.Client
 	userSvc  *user.Service
 	tokenSvc *token.Service
-	pool     *async.Pool
 
 	// 配置
 	authCodeExpiresIn time.Duration
@@ -85,22 +80,12 @@ func uintSecToDuration(sec uint) time.Duration {
 	return time.Duration(int64(sec)) * time.Second
 }
 
-// generateRefreshTokenValue 生成 refresh token 值
-func generateRefreshTokenValue() (string, error) {
-	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
-		return "", fmt.Errorf("generate refresh token value: %w", err)
-	}
-	return hex.EncodeToString(b), nil
-}
-
 // NewService 创建授权服务
 func NewService(
 	cache *cache.Manager,
 	hermesClient *hermes.Client,
 	userSvc *user.Service,
 	tokenSvc *token.Service,
-	pool *async.Pool,
 	authCodeExpiresIn time.Duration,
 ) *Service {
 	return &Service{
@@ -108,7 +93,6 @@ func NewService(
 		hermes:            hermesClient,
 		userSvc:           userSvc,
 		tokenSvc:          tokenSvc,
-		pool:              pool,
 		authCodeExpiresIn: defaultDuration(authCodeExpiresIn, 5*time.Minute),
 	}
 }
@@ -407,69 +391,6 @@ func (s *Service) CheckRelations(ctx context.Context, serviceID, subjectID strin
 	return results, nil
 }
 
-// ==================== Public Keys ====================
-
-// PublicKeyInfo 公钥信息
-type PublicKeyInfo struct {
-	Version   string `json:"version"`    // PASETO 版本（v4）
-	Purpose   string `json:"purpose"`    // 用途（public）
-	PublicKey string `json:"public_key"` // Base64 编码的公钥
-}
-
-// PublicKeysResponse PASETO 公钥响应（支持密钥轮换）
-type PublicKeysResponse struct {
-	Main PublicKeyInfo   `json:"main"` // 当前主密钥（用于签发新 token）
-	Keys []PublicKeyInfo `json:"keys"` // 所有有效公钥（包括主密钥和轮换中的旧密钥，用于验证）
-}
-
-// GetPublicKey 获取公钥（根据 client_id 返回其所属域的所有有效公钥）
-func (s *Service) GetPublicKey(ctx context.Context, clientID string) (*PublicKeysResponse, error) {
-	app, err := s.cache.GetApplication(ctx, clientID)
-	if err != nil {
-		return nil, fmt.Errorf("client not found: %w", err)
-	}
-
-	domain, err := s.cache.GetDomain(ctx, app.DomainID)
-	if err != nil {
-		return nil, fmt.Errorf("domain not found: %w", err)
-	}
-
-	main := PublicKeyInfo{
-		Version:   tokendef.PasetoVersion,
-		Purpose:   tokendef.PasetoPurpose,
-		PublicKey: base64.StdEncoding.EncodeToString(domain.Keys.Main.PublicKey),
-	}
-
-	keyInfos := make([]PublicKeyInfo, 0, len(domain.Keys.Keys))
-	for _, k := range domain.Keys.Keys {
-		keyInfos = append(keyInfos, PublicKeyInfo{
-			Version:   tokendef.PasetoVersion,
-			Purpose:   tokendef.PasetoPurpose,
-			PublicKey: base64.StdEncoding.EncodeToString(k.PublicKey),
-		})
-	}
-
-	return &PublicKeysResponse{
-		Main: main,
-		Keys: keyInfos,
-	}, nil
-}
-
-// GetRefreshToken 查询 Refresh Token 元数据。
-func (s *Service) GetRefreshToken(ctx context.Context, raw string) (*cache.RefreshToken, error) {
-	return s.cache.GetRefreshToken(ctx, raw)
-}
-
-// RevokeRefreshToken 撤销单个 Refresh Token。
-func (s *Service) RevokeRefreshToken(ctx context.Context, raw string) error {
-	return s.cache.DelRefreshToken(ctx, raw)
-}
-
-// RevokeUserRefreshTokens 撤销用户全部 Refresh Token。
-func (s *Service) RevokeUserRefreshTokens(ctx context.Context, openID string) error {
-	return s.cache.DelUserRefreshTokens(ctx, openID)
-}
-
 func (s *Service) allowedServiceSet(ctx context.Context, appID string) (map[string]bool, error) {
 	relations, err := s.cache.GetAppServiceRelations(ctx, appID)
 	if err != nil {
@@ -500,16 +421,9 @@ func (s *Service) issueServiceAccessToken(
 	accessExpiresIn := uintSecToDuration(svc.AccessTokenExpiresIn)
 	normalizedScope := strings.Join(helpers.ParseScopes(rawScope), " ")
 
-	sat := token.NewClaimsBuilder().
-		Issuer(s.tokenSvc.GetIssuer()).
-		ClientID(app.AppID).
-		Audience(svc.ServiceID).
-		ExpiresIn(accessExpiresIn).
-		Build(token.NewServiceAccessTokenBuilder().Scope(normalizedScope))
-
-	accessToken, err := s.tokenSvc.Issue(ctx, sat)
+	accessToken, err := s.tokenSvc.IssueServiceAccessToken(ctx, app.AppID, svc.ServiceID, normalizedScope, accessExpiresIn)
 	if err != nil {
-		return nil, fmt.Errorf("issue service access token failed: %w", err)
+		return nil, err
 	}
 	return &TokenResponse{
 		AccessToken: accessToken,
@@ -600,7 +514,7 @@ func (s *Service) exchangeMultiAudienceAuthCode(ctx context.Context, flow *types
 		return nil, err
 	}
 	if helpers.ContainsScope(flow.GrantedScopes, ScopeOpenID) {
-		idTokenStr, err := s.generateIDToken(ctx, flow)
+		idTokenStr, err := s.tokenSvc.IssueUserIDToken(ctx, flow.Application, flow.User, strings.Join(flow.GrantedScopes, " "), flow.Request.Nonce)
 		if err != nil {
 			return nil, err
 		}
@@ -624,7 +538,7 @@ func (s *Service) exchangeAuthorizationCode(ctx context.Context, req *TokenReque
 
 func (s *Service) refreshToken(ctx context.Context, req *TokenRequest) (*TokenResponse, error) {
 	now := time.Now()
-	rt, err := s.loadValidRefreshToken(ctx, req.RefreshToken, req.ClientID, now)
+	rt, err := s.tokenSvc.ValidateRefreshToken(ctx, req.RefreshToken, req.ClientID, now)
 	if err != nil {
 		return nil, err
 	}
@@ -634,102 +548,49 @@ func (s *Service) refreshToken(ctx context.Context, req *TokenRequest) (*TokenRe
 		return nil, err
 	}
 
-	user, app, svc, err := s.loadRefreshEntities(ctx, rt)
+	user, err := s.userSvc.GetUser(ctx, rt.OpenID)
 	if err != nil {
-		return nil, err
+		return nil, refreshEntityError(err, "user not found", "load refresh user")
 	}
-	if err := s.extendRefreshToken(ctx, rt, &app.Application, now); err != nil {
-		return nil, err
+	if !user.IsActive() {
+		return nil, autherrors.NewInvalidGrant("user is disabled")
 	}
 
-	// 生成新的 access token；scope 包含 openid 时同步刷新 id_token（OIDC Core 12.2）
-	tokenResp, err := s.generateAccessToken(ctx, &app.Application, &svc.Service, user, rt.OpenID, scope)
+	app, err := s.cache.GetApplication(ctx, rt.ClientID)
+	if err != nil {
+		return nil, refreshEntityError(err, "application not found", "load refresh application")
+	}
+
+	allowedSet, err := s.allowedServiceSet(ctx, rt.ClientID)
 	if err != nil {
 		return nil, err
 	}
-	if parseScopeSet(scope)[ScopeOpenID] {
-		idTokenStr, err := s.issueIDToken(ctx, &app.Application, user, scope, "")
-		if err != nil {
-			return nil, err
-		}
-		tokenResp.IDToken = idTokenStr
+	if !allowedSet[rt.Audience] {
+		return nil, autherrors.NewInvalidGrant("application is no longer authorized for service")
+	}
+
+	svc, err := s.cache.GetService(ctx, rt.Audience)
+	if err != nil {
+		return nil, refreshEntityError(err, "service not found", "load refresh service")
+	}
+
+	// 签发新的 access token（scope 包含 openid 时同步重签 id_token，OIDC Core 12.2），成功后再续期 RT
+	tokenResp, err := s.issueUserTokens(ctx, &app.Application, &svc.Service, user, scope, "")
+	if err != nil {
+		return nil, err
+	}
+	if err := s.tokenSvc.ExtendRefreshToken(ctx, rt, &app.Application, now); err != nil {
+		return nil, err
 	}
 	tokenResp.RefreshToken = rt.Token
 	return tokenResp, nil
 }
 
-func (s *Service) loadValidRefreshToken(ctx context.Context, rawToken, clientID string, now time.Time) (*cache.RefreshToken, error) {
-	rt, err := s.cache.GetRefreshToken(ctx, rawToken)
-	if err != nil {
-		return nil, autherrors.NewInvalidGrant("invalid refresh token")
+func refreshEntityError(err error, notFoundMsg, op string) error {
+	if errs.IsKind(err, errs.KindNotFound) {
+		return autherrors.NewInvalidGrant(notFoundMsg)
 	}
-	if clientID != rt.ClientID {
-		return nil, autherrors.NewInvalidGrant("client_id mismatch")
-	}
-	if rt.MaxExpiresAt != nil && now.After(*rt.MaxExpiresAt) {
-		return nil, autherrors.NewInvalidGrant("refresh token expired (absolute)")
-	}
-	if now.After(rt.ExpiresAt) {
-		return nil, autherrors.NewInvalidGrant("refresh token expired (sliding)")
-	}
-	return rt, nil
-}
-
-func (s *Service) loadRefreshEntities(
-	ctx context.Context,
-	rt *cache.RefreshToken,
-) (*models.UserWithDecrypted, *cache.ApplicationWithKey, *cache.ServiceWithKey, error) {
-	user, err := s.userSvc.GetUser(ctx, rt.OpenID)
-	if err != nil {
-		if errs.IsKind(err, errs.KindNotFound) {
-			return nil, nil, nil, autherrors.NewInvalidGrant("user not found")
-		}
-		return nil, nil, nil, fmt.Errorf("load refresh user: %w", err)
-	}
-	if !user.IsActive() {
-		return nil, nil, nil, autherrors.NewInvalidGrant("user is disabled")
-	}
-
-	app, err := s.cache.GetApplication(ctx, rt.ClientID)
-	if err != nil {
-		if errs.IsKind(err, errs.KindNotFound) {
-			return nil, nil, nil, autherrors.NewInvalidGrant("application not found")
-		}
-		return nil, nil, nil, fmt.Errorf("load refresh application: %w", err)
-	}
-
-	allowedSet, err := s.allowedServiceSet(ctx, rt.ClientID)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	if !allowedSet[rt.Audience] {
-		return nil, nil, nil, autherrors.NewInvalidGrant("application is no longer authorized for service")
-	}
-
-	svc, err := s.cache.GetService(ctx, rt.Audience)
-	if err != nil {
-		if errs.IsKind(err, errs.KindNotFound) {
-			return nil, nil, nil, autherrors.NewInvalidGrant("service not found")
-		}
-		return nil, nil, nil, fmt.Errorf("load refresh service: %w", err)
-	}
-	return user, app, svc, nil
-}
-
-func (s *Service) extendRefreshToken(ctx context.Context, rt *cache.RefreshToken, app *models.Application, now time.Time) error {
-	sliding := uintSecToDuration(app.RefreshTokenExpiresIn)
-	if sliding <= 0 {
-		return nil
-	}
-	newExpiresAt := now.Add(sliding)
-	if rt.MaxExpiresAt != nil && newExpiresAt.After(*rt.MaxExpiresAt) {
-		newExpiresAt = *rt.MaxExpiresAt
-	}
-	rt.ExpiresAt = newExpiresAt
-	if err := s.cache.SetRefreshToken(ctx, rt); err != nil {
-		return fmt.Errorf("extend refresh token: %w", err)
-	}
-	return nil
+	return fmt.Errorf("%s: %w", op, err)
 }
 
 func resolveRefreshScope(grantedScope, requestedScope string) (string, error) {
@@ -757,27 +618,13 @@ func (s *Service) generateTokens(ctx context.Context, flow *types.AuthFlow) (*To
 		return nil, errs.Internal(errors.New("failed to resolve user subject"))
 	}
 
-	// 签发 access token
-	tokenResp, err := s.generateAccessToken(ctx, flow.Application, flow.Service, flow.User, flow.User.OpenID, scope)
+	tokenResp, err := s.issueUserTokens(ctx, flow.Application, flow.Service, flow.User, scope, flow.Request.Nonce)
 	if err != nil {
 		return nil, err
 	}
 
-	// scope 包含 openid 时签发 id_token
-	if helpers.ContainsScope(flow.GrantedScopes, ScopeOpenID) {
-		logger.Infof("[Authorize] 签发 id_token - FlowID: %s, Sub: %s, GrantedScopes: %v", flow.ID, flow.User.OpenID, flow.GrantedScopes)
-		idTokenStr, err := s.generateIDToken(ctx, flow)
-		if err != nil {
-			return nil, err
-		}
-		tokenResp.IDToken = idTokenStr
-	} else {
-		logger.Infof("[Authorize] 跳过 id_token 签发（scope 不含 openid） - FlowID: %s, GrantedScopes: %v", flow.ID, flow.GrantedScopes)
-	}
-
-	// 如果 scope 包含 offline_access，生成 refresh token
 	if helpers.ContainsScope(flow.GrantedScopes, ScopeOfflineAccess) {
-		rt, err := s.createRefreshToken(ctx, flow, scope)
+		rt, err := s.tokenSvc.IssueRefreshToken(ctx, flow.User.OpenID, flow.Application, flow.Service.ServiceID, scope)
 		if err != nil {
 			return nil, err
 		}
@@ -787,146 +634,31 @@ func (s *Service) generateTokens(ctx context.Context, flow *types.AuthFlow) (*To
 	return tokenResp, nil
 }
 
-func (s *Service) generateAccessToken(
+func (s *Service) issueUserTokens(
 	ctx context.Context,
 	app *models.Application,
 	svc *models.Service,
 	user *models.UserWithDecrypted,
-	sub string,
-	scope string,
+	scope, nonce string,
 ) (*TokenResponse, error) {
-	if svc.AccessTokenExpiresIn == 0 {
-		return nil, autherrors.NewInvalidRequestf("access_token_expires_in not configured for service %s", svc.ServiceID)
-	}
-	accessExpiresIn := time.Duration(svc.AccessTokenExpiresIn) * time.Second
-
-	// 构建 UAT，用户信息根据 granted scope 过滤
-	scopes := parseScopeSet(scope)
-	uatBuilder := token.NewUserAccessTokenBuilder().
-		Scope(scope).
-		OpenID(sub)
-
-	if scopes[ScopeProfile] {
-		uatBuilder.Nickname(user.GetNickname()).Picture(user.GetPicture())
-	}
-	if scopes[ScopeEmail] {
-		uatBuilder.Email(user.GetEmail())
-	}
-	if scopes[ScopePhone] {
-		uatBuilder.Phone(user.GetPhone())
-	}
-
-	uat := token.NewClaimsBuilder().
-		Issuer(s.tokenSvc.GetIssuer()).
-		ClientID(app.AppID).
-		Audience(svc.ServiceID).
-		ExpiresIn(accessExpiresIn).
-		Build(uatBuilder)
-
-	accessToken, err := s.tokenSvc.Issue(ctx, uat)
+	accessToken, accessExpiresIn, err := s.tokenSvc.IssueUserAccessToken(ctx, app, svc, user, scope)
 	if err != nil {
-		return nil, fmt.Errorf("issue token failed: %w", err)
+		return nil, err
 	}
-
-	return &TokenResponse{
+	resp := &TokenResponse{
 		AccessToken: accessToken,
 		TokenType:   tokendef.TokenTypeBearer,
 		ExpiresIn:   int(accessExpiresIn.Seconds()),
 		Scope:       scope,
-	}, nil
-}
-
-// generateIDToken 使用独立的 OIDC JWT 签发路径，aud 为登录客户端。
-func (s *Service) generateIDToken(ctx context.Context, flow *types.AuthFlow) (string, error) {
-	return s.issueIDToken(ctx, flow.Application, flow.User, strings.Join(flow.GrantedScopes, " "), flow.Request.Nonce)
-}
-
-func (s *Service) issueIDToken(
-	ctx context.Context,
-	app *models.Application,
-	user *models.UserWithDecrypted,
-	scope string,
-	nonce string,
-) (string, error) {
-	idTokenExpiresIn := uintSecToDuration(app.IDTokenExpiresIn)
-	if idTokenExpiresIn == 0 {
-		idTokenExpiresIn = 24 * time.Hour
 	}
-	claims := token.NewIDTokenClaims(user.OpenID, app.AppID, idTokenExpiresIn)
-	claims.Nonce = nonce
-	scopes := parseScopeSet(scope)
-	if scopes[ScopeProfile] {
-		claims.Nickname = user.GetNickname()
-		claims.Picture = user.GetPicture()
-	}
-	if scopes[ScopeEmail] {
-		claims.Email = user.GetEmail()
-	}
-	if scopes[ScopePhone] {
-		claims.PhoneNumber = user.GetPhone()
-	}
-	return s.tokenSvc.IssueIDToken(ctx, claims)
-}
-
-func (s *Service) createRefreshToken(ctx context.Context, flow *types.AuthFlow, scope string) (*cache.RefreshToken, error) {
-	if flow.Application.RefreshTokenExpiresIn == 0 {
-		return nil, autherrors.NewInvalidRequestf("refresh_token_expires_in not configured for application %s", flow.Application.AppID)
-	}
-	refreshExpiresIn := uintSecToDuration(flow.Application.RefreshTokenExpiresIn)
-	absoluteExpiresIn := uintSecToDuration(flow.Application.RefreshTokenAbsoluteExpiresIn)
-
-	// 异步清理旧的 refresh token
-	openid, clientID := flow.User.OpenID, flow.Application.AppID
-	s.pool.GoWithContext(ctx, func(ctx context.Context) {
-		s.cleanupOldRefreshTokens(ctx, openid, clientID)
-	})
-
-	tokenValue, err := generateRefreshTokenValue()
-	if err != nil {
-		return nil, fmt.Errorf("generate refresh token: %w", err)
-	}
-
-	now := time.Now()
-	rt := &cache.RefreshToken{
-		Token:     tokenValue,
-		OpenID:    flow.User.OpenID,
-		ClientID:  flow.Application.AppID,
-		Audience:  flow.Service.ServiceID,
-		Scope:     scope,
-		ExpiresAt: now.Add(refreshExpiresIn),
-		CreatedAt: now,
-	}
-	if absoluteExpiresIn > 0 {
-		maxAt := now.Add(absoluteExpiresIn)
-		rt.MaxExpiresAt = &maxAt
-	}
-
-	if err := s.cache.SetRefreshToken(ctx, rt); err != nil {
-		return nil, fmt.Errorf("save refresh token failed: %w", err)
-	}
-
-	return rt, nil
-}
-
-func (s *Service) cleanupOldRefreshTokens(ctx context.Context, openid, clientID string) {
-	maxTokens := config.Cfg().GetInt("aegis.max-refresh-token")
-	if maxTokens <= 0 {
-		maxTokens = 10
-	}
-
-	tokens, err := s.cache.ListRefreshTokens(ctx, openid, clientID)
-	if err != nil {
-		return
-	}
-
-	if len(tokens) >= maxTokens {
-		for i := maxTokens - 1; i < len(tokens); i++ {
-			if err := s.cache.DelRefreshToken(ctx, tokens[i].Token); err != nil {
-				// 记录错误但不中断流程
-				logger.Warnf("revoke refresh token failed: %v", err)
-			}
+	if parseScopeSet(scope)[ScopeOpenID] {
+		idTokenStr, err := s.tokenSvc.IssueUserIDToken(ctx, app, user, scope, nonce)
+		if err != nil {
+			return nil, err
 		}
+		resp.IDToken = idTokenStr
 	}
+	return resp, nil
 }
 
 func (s *Service) exchangeMultiAudienceAuthorizationCode(ctx context.Context, req *MultiAudienceTokenRequest) (MultiAudienceTokenResponse, error) {
@@ -955,7 +687,7 @@ func (s *Service) exchangeMultiAudienceAuthorizationCode(ctx context.Context, re
 	}
 
 	if helpers.ContainsScope(flow.GrantedScopes, ScopeOpenID) {
-		idTokenStr, err := s.generateIDToken(ctx, flow)
+		idTokenStr, err := s.tokenSvc.IssueUserIDToken(ctx, flow.Application, flow.User, strings.Join(flow.GrantedScopes, " "), flow.Request.Nonce)
 		if err != nil {
 			return nil, err
 		}
@@ -1009,13 +741,9 @@ func (s *Service) generateMultiAudienceTokens(
 ) (MultiAudienceTokenResponse, error) {
 	resp := make(MultiAudienceTokenResponse, len(audiences))
 
-	relations, err := s.cache.GetAppServiceRelations(ctx, flow.Application.AppID)
+	allowedSet, err := s.allowedServiceSet(ctx, flow.Application.AppID)
 	if err != nil {
-		return nil, fmt.Errorf("check relation: %w", err)
-	}
-	allowedSet := make(map[string]bool, len(relations))
-	for _, rel := range relations {
-		allowedSet[rel.ServiceID] = true
+		return nil, err
 	}
 
 	for audience, audienceScope := range audiences {
@@ -1036,67 +764,31 @@ func (s *Service) generateMultiAudienceTokens(
 			scope = strings.Join(flow.GrantedScopes, " ")
 		}
 
-		// 签发 access token
-		tokenResp, err := s.generateAccessToken(ctx, flow.Application, &svc.Service, flow.User, flow.User.OpenID, scope)
+		accessToken, accessExpiresIn, err := s.tokenSvc.IssueUserAccessToken(ctx, flow.Application, &svc.Service, flow.User, scope)
 		if err != nil {
 			return nil, fmt.Errorf("generate token for audience %s: %w", audience, err)
+		}
+		tokenResp := &TokenResponse{
+			AccessToken: accessToken,
+			TokenType:   tokendef.TokenTypeBearer,
+			ExpiresIn:   int(accessExpiresIn.Seconds()),
+			Scope:       scope,
 		}
 
 		// 如果 scope 包含 offline_access，签发独立的 refresh token
 		scopes := strings.Fields(scope)
 		if helpers.ContainsScope(scopes, ScopeOfflineAccess) {
-			rtValue, err := s.createRefreshTokenForAudience(ctx, flow.User.OpenID, flow.Application, &svc.Service, scope)
+			rt, err := s.tokenSvc.IssueRefreshToken(ctx, flow.User.OpenID, flow.Application, svc.ServiceID, scope)
 			if err != nil {
 				return nil, fmt.Errorf("create refresh token for audience %s: %w", audience, err)
 			}
-			tokenResp.RefreshToken = rtValue
+			tokenResp.RefreshToken = rt.Token
 		}
 
 		resp[audience] = tokenResp
 	}
 
 	return resp, nil
-}
-
-// createRefreshTokenForAudience 为指定 audience 创建 refresh token（应用控制 refresh_token 有效期）
-func (s *Service) createRefreshTokenForAudience(
-	ctx context.Context, openID string, app *models.Application, svc *models.Service, scope string,
-) (string, error) {
-	if app.RefreshTokenExpiresIn == 0 {
-		return "", autherrors.NewInvalidRequestf("refresh_token_expires_in not configured for application %s", app.AppID)
-	}
-	refreshExpiresIn := uintSecToDuration(app.RefreshTokenExpiresIn)
-	absoluteExpiresIn := uintSecToDuration(app.RefreshTokenAbsoluteExpiresIn)
-
-	s.pool.GoWithContext(ctx, func(ctx context.Context) {
-		s.cleanupOldRefreshTokens(ctx, openID, app.AppID)
-	})
-
-	tokenValue, err := generateRefreshTokenValue()
-	if err != nil {
-		return "", fmt.Errorf("generate refresh token: %w", err)
-	}
-
-	now := time.Now()
-	rt := &cache.RefreshToken{
-		Token:     tokenValue,
-		OpenID:    openID,
-		ClientID:  app.AppID,
-		Audience:  svc.ServiceID,
-		Scope:     scope,
-		ExpiresAt: now.Add(refreshExpiresIn),
-		CreatedAt: now,
-	}
-	if absoluteExpiresIn > 0 {
-		maxAt := now.Add(absoluteExpiresIn)
-		rt.MaxExpiresAt = &maxAt
-	}
-
-	if err := s.cache.SetRefreshToken(ctx, rt); err != nil {
-		return "", fmt.Errorf("save refresh token failed: %w", err)
-	}
-
-	return rt.Token, nil
 }
 
 // getAllowedScopes 获取允许的 scope

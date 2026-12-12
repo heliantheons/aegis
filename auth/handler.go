@@ -626,7 +626,7 @@ func (h *Handler) Revoke(c *gin.Context) {
 	}
 
 	if c.GetHeader("Origin") != "" {
-		refreshToken, err := h.authorizeSvc.GetRefreshToken(c.Request.Context(), req.Token)
+		refreshToken, err := h.tokenSvc.GetRefreshToken(c.Request.Context(), req.Token)
 		if err != nil {
 			c.Status(http.StatusOK)
 			return
@@ -641,7 +641,7 @@ func (h *Handler) Revoke(c *gin.Context) {
 	}
 
 	// RFC 7009: 即使 token 无效，也应返回 200
-	if err := h.authorizeSvc.RevokeRefreshToken(c.Request.Context(), req.Token); err != nil {
+	if err := h.tokenSvc.RevokeRefreshToken(c.Request.Context(), req.Token); err != nil {
 		logger.Warnf("[Handler] revoke token failed: %v", err)
 	}
 	c.Status(http.StatusOK)
@@ -698,7 +698,7 @@ func (h *Handler) PublicKeys(c *gin.Context) {
 		return
 	}
 
-	publicKey, err := h.authorizeSvc.GetPublicKey(c.Request.Context(), clientID)
+	publicKey, err := h.tokenSvc.GetPublicKeys(c.Request.Context(), clientID)
 	if err != nil {
 		if errs.IsKind(err, errs.KindNotFound) {
 			h.errorResponse(c, autherrors.NewClientNotFound("client not found"))
@@ -775,7 +775,7 @@ func (h *Handler) openIDFromRequestOrSSOCookie(c *gin.Context, app *models.Appli
 
 func (h *Handler) revokeAndClearSSO(c *gin.Context, openID string) {
 	if openID != "" {
-		if err := h.authorizeSvc.RevokeUserRefreshTokens(c.Request.Context(), openID); err != nil {
+		if err := h.tokenSvc.RevokeUserRefreshTokens(c.Request.Context(), openID); err != nil {
 			logger.Warnf("[Handler] logout revoke tokens failed: %v", err)
 		}
 	}
@@ -1030,15 +1030,7 @@ func (h *Handler) issueSSOCookie(c *gin.Context, ctx context.Context, flow *type
 	// 追加/覆盖当前域的身份
 	identities[domainID] = flow.User.OpenID
 
-	sso := pkgtoken.NewClaimsBuilder().
-		Issuer(token.SSOIssuer).
-		ClientID(token.SSOClientID).
-		Audience(token.SSOAudience).
-		ExpiresIn(config.GetSSOTTL()).
-		Build(token.NewSSOTokenBuilder().
-			Identities(identities))
-
-	tokenString, err := h.tokenSvc.Issue(ctx, sso)
+	tokenString, err := h.tokenSvc.IssueSSOToken(ctx, identities, config.GetSSOTTL())
 	if err != nil {
 		logger.Warnf("[Handler] SSO token 签发失败: %v", err)
 		return
@@ -1066,16 +1058,7 @@ func (h *Handler) handleExchange(c *gin.Context, ctx context.Context, req *chall
 
 	expiresIn := config.GetChallengeBusinessExpiresIn()
 
-	ct := pkgtoken.NewClaimsBuilder().
-		Issuer(h.tokenSvc.GetIssuer()).
-		ClientID(req.ClientID).
-		Audience(req.Audience).
-		ExpiresIn(expiresIn).
-		Build(pkgtoken.NewChallengeTokenBuilder().
-			Subject(principal).
-			Type(req.Type))
-
-	tokenStr, err := h.tokenSvc.Issue(ctx, ct)
+	tokenStr, err := h.tokenSvc.IssueChallengeToken(ctx, req.ClientID, req.Audience, principal, req.Type, expiresIn)
 	if err != nil {
 		logger.Errorf("[Exchange Challenge] 签发 ChallengeToken 失败: %v", err)
 		h.errorResponse(c, fmt.Errorf("issue challenge token: %w", err))
@@ -1171,16 +1154,7 @@ func (h *Handler) handleMainVerification(c *gin.Context, ctx context.Context, ch
 		logger.Warnf("[验证 Challenge] 删除 Challenge 失败: %v", err)
 	}
 
-	ct := pkgtoken.NewClaimsBuilder().
-		Issuer(h.tokenSvc.GetIssuer()).
-		ClientID(ch.ClientID).
-		Audience(ch.Audience).
-		ExpiresIn(ch.ExpiresIn()).
-		Build(pkgtoken.NewChallengeTokenBuilder().
-			Subject(ch.Channel).
-			Type(ch.Type))
-
-	tokenStr, err := h.tokenSvc.Issue(ctx, ct)
+	tokenStr, err := h.tokenSvc.IssueChallengeToken(ctx, ch.ClientID, ch.Audience, ch.Channel, ch.Type, ch.ExpiresIn())
 	if err != nil {
 		logger.Errorf("[验证 Challenge] 签发 ChallengeToken 失败: %v", err)
 		h.errorResponse(c, fmt.Errorf("issue challenge token: %w", err))
