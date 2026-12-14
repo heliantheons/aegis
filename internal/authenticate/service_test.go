@@ -3,14 +3,16 @@ package authenticate
 import (
 	"context"
 	"errors"
-	"net/http"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/go-json-experiment/json/jsontext"
+
 	autherrors "github.com/heliantheons/aegis/errors"
 	aegisac "github.com/heliantheons/aegis/internal/accessctl"
 	"github.com/heliantheons/aegis/internal/authenticator"
+	"github.com/heliantheons/aegis/internal/authenticator/idp"
 	"github.com/heliantheons/aegis/internal/cache"
 	"github.com/heliantheons/aegis/internal/types"
 	"github.com/heliantheons/aegis/models"
@@ -53,15 +55,17 @@ func (s *authenticationStub) Authenticate(context.Context, *types.AuthFlow, ...a
 }
 
 type loginACStub struct {
-	probeDecision     aegisac.Decision
-	probeErr          error
-	probeInitDecision aegisac.Decision
-	probeInitErr      error
-	strikeDecision    aegisac.Decision
-	strikeErr         error
-	probeCalls        int
-	strikeCalls       int
-	resetCalls        int
+	probeDecision      aegisac.Decision
+	probeErr           error
+	probeInitDecision  aegisac.Decision
+	probeInitErr       error
+	strikeDecision     aegisac.Decision
+	strikeErr          error
+	probeCalls         int
+	probeInitCalls     int
+	probeInitPrincipal string
+	strikeCalls        int
+	resetCalls         int
 }
 
 func (s *loginACStub) ProbeLogin(context.Context, *types.AuthFlow, string) (aegisac.Decision, error) {
@@ -69,8 +73,9 @@ func (s *loginACStub) ProbeLogin(context.Context, *types.AuthFlow, string) (aegi
 	return s.probeDecision, s.probeErr
 }
 
-func (s *loginACStub) ProbeLoginInit(context.Context, *types.AuthFlow, string) (aegisac.Decision, error) {
-	s.probeCalls++
+func (s *loginACStub) ProbeLoginInit(_ context.Context, _ *types.AuthFlow, principal string) (aegisac.Decision, error) {
+	s.probeInitCalls++
+	s.probeInitPrincipal = principal
 	return s.probeInitDecision, s.probeInitErr
 }
 
@@ -81,6 +86,31 @@ func (s *loginACStub) RecordLoginFailure(context.Context, *types.AuthFlow, strin
 
 func (s *loginACStub) ResetLoginFailure(context.Context, *types.AuthFlow, string) {
 	s.resetCalls++
+}
+
+type initiateProviderStub struct {
+	conn  string
+	calls int
+	resp  *idp.InitiateResponse
+	err   error
+}
+
+func (p *initiateProviderStub) Type() string { return p.conn }
+func (p *initiateProviderStub) Prepare() *types.ConnectionConfig {
+	return &types.ConnectionConfig{Connection: p.conn}
+}
+func (p *initiateProviderStub) Initiate(context.Context, *types.AuthFlow, jsontext.Value) (*idp.InitiateResponse, error) {
+	p.calls++
+	return p.resp, p.err
+}
+func (*initiateProviderStub) Login(context.Context, *types.AuthFlow, string, ...any) (*models.TUserInfo, error) {
+	return nil, errors.New("not used")
+}
+func (*initiateProviderStub) Resolve(context.Context, string) (*models.TUserInfo, error) {
+	return nil, errors.New("not used")
+}
+func (*initiateProviderStub) FetchAdditionalInfo(context.Context, string, ...any) (*idp.AdditionalInfo, error) {
+	return nil, errors.New("not used")
 }
 
 func passwordFlow() *types.AuthFlow {
@@ -197,42 +227,6 @@ func TestFailureThresholdsTriggerCaptchaAndRateLimit(t *testing.T) {
 	})
 }
 
-func TestProbePasswordLoginMapsAccessControlDecisions(t *testing.T) {
-	registry := authenticator.NewRegistry()
-	registry.Register(&authenticationStub{name: types.ConnCaptcha, connType: types.ConnTypeVChan})
-
-	t.Run("captcha decision attaches requirement and returns ErrCaptchaRequired", func(t *testing.T) {
-		flow := passwordFlow()
-		svc := &Service{ac: &loginACStub{probeInitDecision: aegisac.Decision{Action: aegisac.Captcha}}}
-		err := svc.ProbePasswordLogin(t.Context(), flow, "alice@example.com")
-		if !errors.Is(err, aegisac.ErrCaptchaRequired) {
-			t.Fatalf("ProbePasswordLogin() = %v, want ErrCaptchaRequired", err)
-		}
-		if !slices.Contains(flow.ConnectionMap[types.ConnStaff].Require, types.ConnCaptcha) {
-			t.Fatalf("staff require = %v, want captcha", flow.ConnectionMap[types.ConnStaff].Require)
-		}
-		if flow.ConnectionMap[types.ConnCaptcha] == nil || flow.ConnectionMap[types.ConnCaptcha].Verified {
-			t.Fatalf("captcha connection config = %+v, want unverified entry", flow.ConnectionMap[types.ConnCaptcha])
-		}
-	})
-
-	t.Run("rate limited decision returns 429", func(t *testing.T) {
-		svc := &Service{ac: &loginACStub{probeInitDecision: aegisac.Decision{Action: aegisac.RateLimited, RetryAfter: 25}}}
-		err := svc.ProbePasswordLogin(t.Context(), passwordFlow(), "alice@example.com")
-		if !autherrors.Is(err, autherrors.CodeRateLimited) {
-			t.Fatalf("ProbePasswordLogin() = %v, want 429", err)
-		}
-	})
-
-	t.Run("store error propagates as 500", func(t *testing.T) {
-		svc := &Service{ac: &loginACStub{probeInitErr: errs.Internal(context.DeadlineExceeded)}}
-		err := svc.ProbePasswordLogin(t.Context(), passwordFlow(), "alice@example.com")
-		if status := autherrors.Resolve(nil, err).HTTPStatus; status != http.StatusInternalServerError {
-			t.Fatalf("status = %d (err=%v), want 500", status, err)
-		}
-	})
-}
-
 func TestSetConnectionsIncludesGlobalCaptchaForDynamicChallenge(t *testing.T) {
 	registry := authenticator.NewRegistry()
 	registry.Register(&authenticationStub{name: types.ConnStaff, connType: types.ConnTypeIDP})
@@ -247,6 +241,83 @@ func TestSetConnectionsIncludesGlobalCaptchaForDynamicChallenge(t *testing.T) {
 	if slices.Contains(conns[types.ConnStaff].Require, types.ConnCaptcha) {
 		t.Fatalf("SetConnections() unexpectedly forced captcha in staff.Require: %v", conns[types.ConnStaff].Require)
 	}
+}
+
+func TestInitiateAccessControl(t *testing.T) {
+	t.Run("rejects provider without Initiator before probing accessctl", func(t *testing.T) {
+		registry := authenticator.NewRegistry()
+		registry.Register(NewIDPAuthenticator(&failingIDPProvider{}))
+		ac := &loginACStub{probeInitDecision: aegisac.Decision{Action: aegisac.RateLimited, RetryAfter: 30}}
+		svc := &Service{ac: ac}
+
+		_, err := svc.Initiate(t.Context(), passwordFlow(), jsontext.Value(`{"principal":"alice@example.com","ke1":"ke1"}`))
+		if !autherrors.Is(err, autherrors.CodeInvalidRequest) || ac.probeInitCalls != 0 {
+			t.Fatalf("Initiate() err=%v probeInit=%d, want 400 before probe", err, ac.probeInitCalls)
+		}
+	})
+
+	t.Run("rejects disabled strategy before probing accessctl or provider", func(t *testing.T) {
+		registry := authenticator.NewRegistry()
+		provider := &initiateProviderStub{conn: types.ConnStaff}
+		registry.Register(NewIDPAuthenticator(provider))
+		ac := &loginACStub{probeInitDecision: aegisac.Decision{Action: aegisac.RateLimited, RetryAfter: 30}}
+		svc := &Service{ac: ac}
+		flow := passwordFlow()
+		flow.SetExtra(types.ExtraKeyStrategy, "")
+
+		_, err := svc.Initiate(t.Context(), flow, jsontext.Value(`{"principal":"alice@example.com","ke1":"ke1"}`))
+		if !autherrors.Is(err, autherrors.CodeInvalidRequest) || ac.probeInitCalls != 0 || provider.calls != 0 {
+			t.Fatalf("Initiate() err=%v probeInit=%d provider=%d, want 400 before probe", err, ac.probeInitCalls, provider.calls)
+		}
+	})
+
+	t.Run("rate limit blocks before provider runs and trims principal", func(t *testing.T) {
+		registry := authenticator.NewRegistry()
+		provider := &initiateProviderStub{conn: types.ConnStaff}
+		registry.Register(NewIDPAuthenticator(provider))
+		ac := &loginACStub{probeInitDecision: aegisac.Decision{Action: aegisac.RateLimited, RetryAfter: 30}}
+		svc := &Service{ac: ac}
+
+		_, err := svc.Initiate(t.Context(), passwordFlow(), jsontext.Value(`{"principal":" Alice@Example.COM ","ke1":"ke1"}`))
+		if !autherrors.Is(err, autherrors.CodeRateLimited) || ac.probeInitPrincipal != "Alice@Example.COM" || provider.calls != 0 {
+			t.Fatalf("Initiate() err=%v principal=%q provider=%d, want 429 before provider", err, ac.probeInitPrincipal, provider.calls)
+		}
+	})
+
+	t.Run("captcha decision attaches requirement and returns ErrCaptchaRequired before provider", func(t *testing.T) {
+		registry := authenticator.NewRegistry()
+		provider := &initiateProviderStub{conn: types.ConnStaff}
+		registry.Register(NewIDPAuthenticator(provider))
+		ac := &loginACStub{probeInitDecision: aegisac.Decision{Action: aegisac.Captcha}}
+		svc := &Service{ac: ac}
+		flow := passwordFlow()
+
+		_, err := svc.Initiate(t.Context(), flow, jsontext.Value(`{"principal":"alice@example.com","ke1":"ke1"}`))
+		if !errors.Is(err, aegisac.ErrCaptchaRequired) || provider.calls != 0 {
+			t.Fatalf("Initiate() err=%v provider=%d, want ErrCaptchaRequired before provider", err, provider.calls)
+		}
+		if !slices.Contains(flow.ConnectionMap[types.ConnStaff].Require, types.ConnCaptcha) {
+			t.Fatalf("staff require = %v, want captcha", flow.ConnectionMap[types.ConnStaff].Require)
+		}
+	})
+
+	t.Run("skips probe when params has no principal", func(t *testing.T) {
+		registry := authenticator.NewRegistry()
+		provider := &initiateProviderStub{conn: idp.TypeGoogle, resp: &idp.InitiateResponse{Location: "https://accounts.google.com/auth"}}
+		registry.Register(NewIDPAuthenticator(provider))
+		ac := &loginACStub{probeInitErr: errors.New("must not be called")}
+		svc := &Service{ac: ac}
+		flow := types.NewAuthFlow(&types.AuthRequest{AuthorizeRequestBase: types.AuthorizeRequestBase{ClientID: "pallas"}}, time.Minute, time.Hour)
+		flow.SetConnection(idp.TypeGoogle)
+		flow.SetConnectionMap(map[string]*types.ConnectionConfig{
+			idp.TypeGoogle: {Type: types.ConnTypeIDP, Connection: idp.TypeGoogle},
+		})
+
+		resp, err := svc.Initiate(t.Context(), flow, nil)
+		if err != nil || resp == nil || resp.Location == "" || ac.probeInitCalls != 0 || provider.calls != 1 {
+			t.Fatalf("Initiate() = %+v, %v (probeInit=%d provider=%d)", resp, err, ac.probeInitCalls, provider.calls)
+		}
+	})
 }
 
 type staticFlowRedis struct {

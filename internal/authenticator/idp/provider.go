@@ -3,6 +3,8 @@ package idp
 import (
 	"context"
 
+	"github.com/go-json-experiment/json/jsontext"
+
 	"github.com/heliantheons/aegis/internal/types"
 	"github.com/heliantheons/aegis/models"
 )
@@ -13,7 +15,7 @@ type Provider interface {
 	Type() string
 
 	// Login 执行登录认证
-	// flow: 当前认证流程上下文（只读访问 ID、Request、ConnectionMap、Extra 等）
+	// flow: 当前认证流程上下文（由会话边界加载并保证非空且有效，可只读访问 ID、Request、ConnectionMap、Extra 等）
 	// proof: 认证凭证（OAuth code / password / OTP code / WebAuthn assertion）
 	// params: 调用方按需平铺传入的附加参数（如 principal、strategy）
 	// 返回: 第三方 IDP 用户信息的通用模型
@@ -33,6 +35,14 @@ type Provider interface {
 	Prepare() *types.ConnectionConfig
 }
 
+// Initiator 可初始化接口（可选能力）
+// 部分 IDP（如 OAuth、Passkey、密码登录）需要在登录前初始化前置交互，
+// 实现此接口后，IDPAuthenticator 才能响应 Initiate 调用。
+// flow 由会话边界加载并保证非空且有效，当前策略通过 flow.GetExtra(types.ExtraKeyStrategy) 读取。
+type Initiator interface {
+	Initiate(ctx context.Context, flow *types.AuthFlow, params jsontext.Value) (*InitiateResponse, error)
+}
+
 // LoginPrincipal returns the principal passed as the first extra login param.
 func LoginPrincipal(params ...any) (string, bool) {
 	if len(params) < 1 {
@@ -42,10 +52,16 @@ func LoginPrincipal(params ...any) (string, bool) {
 	return principal, ok && principal != ""
 }
 
-// Initiator 是 IDP 的认证入口能力。
-// 用于 OAuth redirect、Passkey ceremony、小程序 client action 等登录前置交互。
-type Initiator interface {
-	Initiate(ctx context.Context, initiation *InitiateContext, strategy string) (*InitiateResponse, error)
+// LoginStrategy returns the strategy passed as the second extra login param.
+func LoginStrategy(params ...any) string {
+	if len(params) < 2 {
+		return ""
+	}
+	strategy, ok := params[1].(string)
+	if !ok {
+		return ""
+	}
+	return strategy
 }
 
 // InitiateResponse IDP 认证入口响应。

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/go-json-experiment/json/jsontext"
+
 	"github.com/heliantheons/aegis/internal/authenticator/idp"
 	"github.com/heliantheons/aegis/internal/authenticator/webauthn"
 	"github.com/heliantheons/aegis/internal/types"
@@ -15,6 +17,11 @@ import (
 const (
 	// TypePasskey Passkey IDP 类型标识
 	TypePasskey = "passkey"
+)
+
+var (
+	_ idp.Provider  = (*Provider)(nil)
+	_ idp.Initiator = (*Provider)(nil)
 )
 
 // Provider Passkey 身份提供者
@@ -55,13 +62,10 @@ func (p *Provider) Login(ctx context.Context, flow *types.AuthFlow, proof string
 }
 
 // Initiate 按当前 AuthFlow 单槽覆写初始化 Passkey discoverable ceremony。
-func (p *Provider) Initiate(ctx context.Context, initiation *idp.InitiateContext, _ string) (*idp.InitiateResponse, error) {
-	if initiation == nil || initiation.Flow == nil || initiation.Flow.ID == "" {
-		return nil, errors.New("passkey initiation context is incomplete")
-	}
+func (p *Provider) Initiate(ctx context.Context, flow *types.AuthFlow, _ jsontext.Value) (*idp.InitiateResponse, error) {
 	options, err := p.webauthnSvc.InitializeDiscoverableLogin(
 		ctx,
-		initiation.Flow.ID,
+		flow.ID,
 		webauthn.DefaultWebAuthnCeremonyTTL,
 	)
 	if err != nil {

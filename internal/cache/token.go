@@ -178,3 +178,31 @@ func (cm *Manager) ListRefreshTokens(ctx context.Context, openid, clientID strin
 
 	return result, nil
 }
+
+// ==================== ChallengeToken（Redis 一次性 JTI 校验）====================
+
+// SetChallengeToken 在签发 ChallengeToken 时将 jti 持久化到 Redis（带有效期 TTL）。
+func (cm *Manager) SetChallengeToken(ctx context.Context, jti string, ttl time.Duration) error {
+	if jti == "" || ttl <= 0 {
+		return fmt.Errorf("challenge token jti or ttl is invalid")
+	}
+	return cm.redis.Set(ctx, challengeTokenKey(jti), "1", ttl)
+}
+
+// ConsumeChallengeToken 原子校验并消费 ChallengeToken 的 jti（读取并删除，防止重放）。
+func (cm *Manager) ConsumeChallengeToken(ctx context.Context, jti string) error {
+	if jti == "" {
+		return ErrNotFound
+	}
+	if _, err := cm.getDel(ctx, challengeTokenKey(jti)); err != nil {
+		if errors.Is(err, pkgredis.ErrNil) {
+			return ErrNotFound
+		}
+		return fmt.Errorf("consume challenge token: %w", err)
+	}
+	return nil
+}
+
+func challengeTokenKey(jti string) string {
+	return config.GetCacheKeyPrefix("challenge_token") + jti
+}

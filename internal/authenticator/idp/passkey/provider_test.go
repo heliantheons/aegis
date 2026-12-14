@@ -12,7 +12,6 @@ import (
 	"github.com/go-webauthn/webauthn/protocol"
 
 	"github.com/heliantheons/aegis/config"
-	"github.com/heliantheons/aegis/internal/authenticator/idp"
 	"github.com/heliantheons/aegis/internal/authenticator/webauthn"
 	"github.com/heliantheons/aegis/internal/cache"
 	"github.com/heliantheons/aegis/internal/types"
@@ -96,11 +95,7 @@ func TestPasskeyInitiateAndLoginUseFlowSingleSlot(t *testing.T) {
 	flow := types.NewAuthFlow(&types.AuthRequest{}, time.Minute, time.Hour)
 	wantKey := config.GetCacheKeyPrefix("webauthn-ceremony") + webauthn.OperationDiscoverableLogin + ":" + flow.ID
 
-	if _, err := provider.Initiate(t.Context(), nil, ""); err == nil {
-		t.Fatal("Initiate(nil) error = nil, want error")
-	}
-
-	firstResp, err := provider.Initiate(t.Context(), &idp.InitiateContext{Flow: flow}, "")
+	firstResp, err := provider.Initiate(t.Context(), flow, nil)
 	if err != nil {
 		t.Fatalf("first Initiate() error = %v", err)
 	}
@@ -113,7 +108,7 @@ func TestPasskeyInitiateAndLoginUseFlowSingleSlot(t *testing.T) {
 		t.Fatalf("ceremony not saved under %q; keys=%v", wantKey, redisStub.values)
 	}
 
-	secondResp, err := provider.Initiate(t.Context(), &idp.InitiateContext{Flow: flow}, "")
+	secondResp, err := provider.Initiate(t.Context(), flow, nil)
 	if err != nil {
 		t.Fatalf("second Initiate() error = %v", err)
 	}

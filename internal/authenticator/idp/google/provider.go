@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/go-json-experiment/json/jsontext"
 	"github.com/tidwall/gjson"
 
 	"github.com/heliantheons/aegis/config"
@@ -22,6 +23,11 @@ import (
 const (
 	tokenURL    = "https://oauth2.googleapis.com/token"
 	userInfoURL = "https://www.googleapis.com/oauth2/v2/userinfo"
+)
+
+var (
+	_ idp.Provider  = (*Provider)(nil)
+	_ idp.Initiator = (*Provider)(nil)
 )
 
 // Provider Google OAuth Provider
@@ -75,25 +81,29 @@ func (p *Provider) Login(ctx context.Context, flow *types.AuthFlow, proof string
 	return p.getUserInfo(ctx, accessToken)
 }
 
-// Initiate builds the upstream Google authorization URL from the trusted AuthFlow transaction.
-func (p *Provider) Initiate(ctx context.Context, initiation *idp.InitiateContext, _ string) (*idp.InitiateResponse, error) {
-	if initiation == nil || initiation.Flow == nil || initiation.Flow.Request == nil || initiation.Transaction == nil {
-		return nil, errors.New("google oauth initiation context is incomplete")
+// Initiate creates an OAuth transaction, builds the upstream Google authorization URL, and persists the transaction.
+func (p *Provider) Initiate(ctx context.Context, flow *types.AuthFlow, _ jsontext.Value) (*idp.InitiateResponse, error) {
+	tx, err := idp.NewOAuthTransaction(flow.ID, idp.TypeGoogle, config.GetIDPRedirectURI(idp.TypeGoogle))
+	if err != nil {
+		return nil, fmt.Errorf("oauth transaction initialization: %w", err)
 	}
-	clientID, _, err := p.cache.GetIDPKey(ctx, initiation.Flow.Request.ClientID, idp.TypeGoogle)
+	clientID, _, err := p.cache.GetIDPKey(ctx, flow.ClientID(), idp.TypeGoogle)
 	if err != nil {
 		return nil, fmt.Errorf("解析 Google IDP 密钥失败: %w", err)
 	}
-	authorizationURL, err := buildAuthorizationURL(
-		clientID,
-		initiation.Transaction.RedirectURI,
-		initiation.Transaction.State,
-		initiation.Transaction.CodeChallenge,
-	)
+	authorizationURL, err := buildAuthorizationURL(clientID, tx.RedirectURI, tx.State, tx.CodeChallenge)
 	if err != nil {
 		return nil, err
 	}
-	return &idp.InitiateResponse{Location: authorizationURL}, nil
+	if err := idp.ValidateOAuthAuthorizationURL(idp.TypeGoogle, authorizationURL, tx); err != nil {
+		return nil, fmt.Errorf("oauth authorization URL is invalid: %w", err)
+	}
+	if err := p.cache.SaveOAuthTransaction(ctx, tx, config.GetOAuthStateExpiresIn()); err != nil {
+		return nil, fmt.Errorf("save oauth transaction: %w", err)
+	}
+	return &idp.InitiateResponse{
+		Location: authorizationURL,
+	}, nil
 }
 
 // Resolve 社交登录不支持通过 principal 本地查找
