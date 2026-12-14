@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/go-json-experiment/json/jsontext"
+
 	autherrors "github.com/heliantheons/aegis/errors"
 	"github.com/heliantheons/aegis/internal/authenticator"
 	"github.com/heliantheons/aegis/internal/authenticator/idp"
@@ -66,8 +68,8 @@ func (a *IDPAuthenticator) Authenticate(ctx context.Context, flow *types.AuthFlo
 	connection := a.provider.Type()
 	userInfo, err := a.provider.Login(ctx, flow, proof, params[1:]...)
 	if err != nil {
-		if connection == idp.TypeUser || connection == idp.TypeStaff {
-			return false, autherrors.NewInvalidCredentials("authentication failed")
+		if autherrors.Is(err, autherrors.CodeInvalidCredentials) || autherrors.Is(err, autherrors.CodeInvalidToken) {
+			return false, err
 		}
 		return false, fmt.Errorf("idp login: %w", err)
 	}
@@ -93,13 +95,28 @@ func (a *IDPAuthenticator) Resolve(ctx context.Context, principal string) (*mode
 	return a.provider.Resolve(ctx, principal)
 }
 
-// Initiate 执行 IDP 认证入口初始化。
-func (a *IDPAuthenticator) Initiate(ctx context.Context, initiation *idp.InitiateContext, strategy string) (*idp.InitiateResponse, error) {
-	provider, ok := a.provider.(idp.Initiator)
+// Initiate 执行 IDP 认证入口初始化（仅在底层 Provider 实现了 idp.Initiator 时有效）。
+func (a *IDPAuthenticator) Initiate(ctx context.Context, flow *types.AuthFlow, params jsontext.Value) (*idp.InitiateResponse, error) {
+	initiator, ok := a.provider.(idp.Initiator)
 	if !ok {
-		return nil, autherrors.NewInvalidRequestf("provider %s does not support idp initiate", a.provider.Type())
+		return nil, autherrors.NewInvalidRequestf("provider %s does not support initiate", a.provider.Type())
 	}
-	return provider.Initiate(ctx, initiation, strategy)
+	return initiator.Initiate(ctx, flow, params)
+}
+
+// CanInitiate 检查底层 Provider 是否支持认证入口初始化。
+func (a *IDPAuthenticator) CanInitiate() bool {
+	_, ok := a.provider.(idp.Initiator)
+	return ok
+}
+
+// SupportedStrategies 返回底层 Provider 声明支持的 strategy 列表；未实现 idp.StrategyProvider 时返回 nil。
+func (a *IDPAuthenticator) SupportedStrategies() []string {
+	sp, ok := a.provider.(idp.StrategyProvider)
+	if !ok {
+		return nil
+	}
+	return sp.Strategies()
 }
 
 // ==================== Exchanger 实现（条件） ====================

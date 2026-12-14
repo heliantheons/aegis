@@ -34,7 +34,7 @@ const (
 	// CORS 默认配置
 	wildcard             = "*"
 	defaultAllowMethods  = "GET, POST, PUT, DELETE, OPTIONS, PATCH"
-	defaultAllowHeaders  = "Content-Type, Authorization, X-Requested-With, traceparent, tracestate, baggage"
+	defaultAllowHeaders  = "Content-Type, Authorization, X-Challenge-Token, X-Requested-With, traceparent, tracestate, baggage"
 	defaultExposeHeaders = "Location, WWW-Authenticate, X-Trace-ID"
 	defaultMaxAge        = "86400"
 )

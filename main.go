@@ -150,6 +150,7 @@ func registerAuthRoutes(api *gin.RouterGroup, aegisHandler *auth.Handler, corsOp
 	protocol.OPTIONS("/token")
 	protocol.OPTIONS("/revoke")
 
+	profile := aegisHandler.Profile()
 	sessions := api.Group("", middleware.Preflight(corsOptions), middleware.CORS(corsOptions), middleware.NoStore, cookieProtection)
 	sessions.POST("/authorize", middleware.NoReferrer, aegisHandler.Authorize)
 	sessions.OPTIONS("/authorize")
@@ -165,6 +166,8 @@ func registerAuthRoutes(api *gin.RouterGroup, aegisHandler *auth.Handler, corsOp
 		{"POST", "/binding", aegisHandler.ConfirmIdentify},
 		{"POST", "/challenge", aegisHandler.InitiateChallenge},
 		{"POST", "/challenge/:cid", aegisHandler.ContinueChallenge},
+		{"POST", "/password", profile.BeginPasswordReset},
+		{"POST", "/password/:uid", profile.FinishPasswordReset},
 		{"POST", "/logout", aegisHandler.Logout},
 		{"GET", "/logout", aegisHandler.LogoutGET},
 	}

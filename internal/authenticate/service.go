@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/go-json-experiment/json"
+	"github.com/go-json-experiment/json/jsontext"
 
 	"github.com/heliantheons/aegis/config"
 	autherrors "github.com/heliantheons/aegis/errors"
@@ -116,6 +117,29 @@ func (s *Service) SaveFlow(ctx context.Context, flow *types.AuthFlow) error {
 
 // ==================== 认证 ====================
 
+// Initiate 调度当前连接对应的 IDP Provider 初始化前置交互。
+// 调用方需先经会话边界加载有效 flow，并设置当前 Connection 与可选 Strategy（types.ExtraKeyStrategy）。
+// 若连接配置了 strategy 列表则先校验 strategy 合法性；若 params 中携带非空 principal 则先执行登录初始化访问控制预检。
+func (s *Service) Initiate(ctx context.Context, flow *types.AuthFlow, params jsontext.Value) (*idp.InitiateResponse, error) {
+	auth, ok := authenticator.GlobalRegistry().Get(flow.Connection)
+	if !ok {
+		return nil, autherrors.NewInvalidRequestf("connection %s is not configured", flow.Connection)
+	}
+	idpAuth, ok := auth.(*IDPAuthenticator)
+	if !ok || !idpAuth.CanInitiate() {
+		return nil, autherrors.NewInvalidRequestf("connection %s does not support initiate", flow.Connection)
+	}
+	if err := validateStrategy(flow, idpAuth); err != nil {
+		return nil, err
+	}
+	if principal := extractInitiatePrincipal(params); principal != "" {
+		if err := s.checkLoginInitProbe(ctx, flow, principal); err != nil {
+			return nil, err
+		}
+	}
+	return idpAuth.Initiate(ctx, flow, params)
+}
+
 // Authenticate 执行认证。
 // 调用方需先完成 flow.SetConnection 设置当前 Connection。
 // params 约定顺序：proof, principal, strategy；remoteIP 通过 context 传递（helpers.WithRemoteIP）。
@@ -133,6 +157,9 @@ func (s *Service) Authenticate(ctx context.Context, flow *types.AuthFlow, params
 	if !ok {
 		return false, autherrors.NewInvalidRequestf("unsupported connection: %s", flow.Connection)
 	}
+	if err := validateStrategy(flow, auth); err != nil {
+		return false, err
+	}
 
 	principal := extractStringParam(params, 1)
 	trackLoginAC := auth.ConnectionType() == types.ConnTypeIDP && strings.TrimSpace(principal) != ""
@@ -143,7 +170,7 @@ func (s *Service) Authenticate(ctx context.Context, flow *types.AuthFlow, params
 	}
 
 	success, err := auth.Authenticate(ctx, flow, params...)
-	if err != nil && !autherrors.Is(err, autherrors.CodeInvalidCredentials) && !autherrors.Is(err, autherrors.CodeInvalidToken) {
+	if err != nil && !isCredentialFailure(err) {
 		return false, err
 	}
 	if success && err == nil {
@@ -190,30 +217,17 @@ func (s *Service) SetConnections(idpConfigs []*models.ApplicationIDPConfig) map[
 	return result
 }
 
-// SaveOAuthTransaction 保存一次性上游 OAuth 交易状态。
-func (s *Service) SaveOAuthTransaction(ctx context.Context, tx *idp.OAuthTransaction, ttl time.Duration) error {
-	return s.cache.SaveOAuthTransaction(ctx, tx, ttl)
-}
-
 // ConsumeOAuthTransaction 原子消费上游 OAuth 交易状态。
 func (s *Service) ConsumeOAuthTransaction(ctx context.Context, state string) (*idp.OAuthTransaction, error) {
 	return s.cache.ConsumeOAuthTransaction(ctx, state)
 }
 
-// ProbePasswordLogin 在初始化密码认证前检查失败状态（人机验证 / 锁定）与账号/IP 请求频率。
-func (s *Service) ProbePasswordLogin(ctx context.Context, flow *types.AuthFlow, principal string) error {
+func (s *Service) checkLoginInitProbe(ctx context.Context, flow *types.AuthFlow, principal string) error {
 	decision, err := s.ac.ProbeLoginInit(ctx, flow, principal)
 	if err != nil {
 		return err
 	}
-	if decision.Has(aegisac.RateLimited) {
-		return autherrors.NewTooManyRequests(decision.RetryAfter)
-	}
-	if decision.Has(aegisac.Captcha) {
-		requireCaptchaOnFlow(flow)
-		return aegisac.ErrCaptchaRequired
-	}
-	return nil
+	return s.applyLoginDecision(flow, decision)
 }
 
 func (s *Service) checkLoginProbe(ctx context.Context, flow *types.AuthFlow, principal string) error {
@@ -221,13 +235,7 @@ func (s *Service) checkLoginProbe(ctx context.Context, flow *types.AuthFlow, pri
 	if err != nil {
 		return err
 	}
-	if decision.Has(aegisac.RateLimited) {
-		return autherrors.NewTooManyRequests(decision.RetryAfter)
-	}
-	if decision.Has(aegisac.Captcha) && requireCaptchaOnFlow(flow) {
-		return aegisac.ErrCaptchaRequired
-	}
-	return nil
+	return s.applyLoginDecision(flow, decision)
 }
 
 func (s *Service) handleLoginFailure(ctx context.Context, flow *types.AuthFlow, principal string) error {
@@ -235,6 +243,10 @@ func (s *Service) handleLoginFailure(ctx context.Context, flow *types.AuthFlow, 
 	if err != nil {
 		return err
 	}
+	return s.applyLoginDecision(flow, decision)
+}
+
+func (s *Service) applyLoginDecision(flow *types.AuthFlow, decision aegisac.Decision) error {
 	if decision.Has(aegisac.RateLimited) {
 		return autherrors.NewTooManyRequests(decision.RetryAfter)
 	}
@@ -297,11 +309,13 @@ func requireCaptchaOnFlow(flow *types.AuthFlow) bool {
 		captchaCfg.Verified = false
 		return true
 	}
-	if auth, ok := authenticator.GlobalRegistry().Get(types.ConnCaptcha); ok {
-		if cfg := auth.Prepare(); cfg != nil {
-			cfg.Verified = false
-			flow.ConnectionMap[types.ConnCaptcha] = cfg
-			return true
+	if reg := authenticator.GlobalRegistry(); reg != nil {
+		if auth, ok := reg.Get(types.ConnCaptcha); ok {
+			if cfg := auth.Prepare(); cfg != nil {
+				cfg.Verified = false
+				flow.ConnectionMap[types.ConnCaptcha] = cfg
+				return true
+			}
 		}
 	}
 	flow.ConnectionMap[types.ConnCaptcha] = &types.ConnectionConfig{
@@ -310,6 +324,47 @@ func requireCaptchaOnFlow(flow *types.AuthFlow) bool {
 		Verified:   false,
 	}
 	return true
+}
+
+// validateStrategy 依据 flow.ConnectionMap 与 Provider 声明校验当前请求的 strategy 是否允许使用。
+func validateStrategy(flow *types.AuthFlow, auth authenticator.Authenticator) error {
+	idpAuth, ok := auth.(*IDPAuthenticator)
+	if !ok {
+		return nil
+	}
+	strategy := flow.GetExtra(types.ExtraKeyStrategy)
+	cfg := flow.GetCurrentConnConfig()
+	if supported := idpAuth.SupportedStrategies(); len(supported) > 0 {
+		if !slices.Contains(supported, strategy) {
+			return autherrors.NewInvalidRequestf("strategy %q is not supported for connection %s", strategy, flow.Connection)
+		}
+		if cfg == nil || !cfg.ContainsStrategy(strategy) {
+			return autherrors.NewInvalidRequestf("strategy %q is not enabled for connection %s", strategy, flow.Connection)
+		}
+		return nil
+	}
+	if cfg != nil && len(cfg.Strategy) > 0 && !cfg.ContainsStrategy(strategy) {
+		return autherrors.NewInvalidRequestf("strategy %q is not enabled for connection %s", strategy, flow.Connection)
+	}
+	return nil
+}
+
+func isCredentialFailure(err error) bool {
+	return autherrors.Is(err, autherrors.CodeInvalidCredentials) || autherrors.Is(err, autherrors.CodeInvalidToken)
+}
+
+// extractInitiatePrincipal 从初始化 params JSON 中提取可选的 principal 字段。
+func extractInitiatePrincipal(rawParams jsontext.Value) string {
+	if len(rawParams) == 0 {
+		return ""
+	}
+	var payload struct {
+		Principal string `json:"principal"`
+	}
+	if err := json.Unmarshal(rawParams, &payload); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(payload.Principal)
 }
 
 // extractStringParam 安全地从 params 切片中提取 string 类型参数

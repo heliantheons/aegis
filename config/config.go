@@ -57,7 +57,7 @@ func Validate() error {
 	requiredKeys := []string{
 		"redis.url", "aegis.endpoint", "vchan.captcha.turnstile.app_id",
 		"vchan.captcha.turnstile.secret", "mfa.webauthn.rp-id",
-		"sso.master-key", "iris.audience", "iris.secret-key",
+		"sso.master-key", "opaque.master-key", "iris.audience", "iris.secret-key",
 	}
 	if !GetEventingConfig().Enabled() {
 		requiredKeys = append(requiredKeys, "mail.host", "mail.port", "mail.username", "mail.password")
@@ -79,6 +79,9 @@ func Validate() error {
 		errs = append(errs, err)
 	}
 	if _, err := GetSSOMasterKeys(); err != nil {
+		errs = append(errs, err)
+	}
+	if _, err := GetOPAQUEMasterKeyBytes(); err != nil {
 		errs = append(errs, err)
 	}
 	if _, err := GetIrisSecretKeyBytes(); err != nil {
@@ -249,6 +252,9 @@ func GetCacheKeyPrefix(cacheType string) string {
 		"user_token":                   "auth:user:rt:",
 		"otp":                          "auth:otp:",
 		"challenge":                    "auth:ch:",
+		"challenge_token":              "auth:ch:tok:",
+		"opaque_reg":                   "auth:opaque:reg:",
+		"opaque_login":                 "auth:opaque:login:",
 		"totp_enrollment":              "totp:enrollment:",
 		"webauthn-ceremony":            "auth:webauthn:ceremony:",
 		"domain":                       "domain:",
@@ -585,6 +591,23 @@ func GetSSOMasterKeys() ([][]byte, error) {
 		return nil, nil
 	}
 	return seeds, nil
+}
+
+// GetOPAQUEMasterKeyBytes 获取独立 OPAQUE 主密钥（48 字节 seed: 16-byte salt + 32-byte key）。
+// 配置来自 opaque.master-key 或 AEGIS_OPAQUE_MASTER_KEY；不回退到 SSO 密钥。
+func GetOPAQUEMasterKeyBytes() ([]byte, error) {
+	secretStr := strings.TrimSpace(Cfg().GetString("opaque.master-key"))
+	if secretStr == "" {
+		return nil, errors.New("opaque.master-key is required")
+	}
+	b, err := base64.RawURLEncoding.DecodeString(secretStr)
+	if err != nil {
+		return nil, fmt.Errorf("decode opaque.master-key: %w", err)
+	}
+	if len(b) != 48 {
+		return nil, fmt.Errorf("opaque.master-key must be 48 bytes, got %d", len(b))
+	}
+	return b, nil
 }
 
 // GetSSOTTL 获取 SSO Token 有效期

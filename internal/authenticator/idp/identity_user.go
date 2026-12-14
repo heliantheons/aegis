@@ -6,33 +6,32 @@ import (
 
 	"github.com/heliantheons/aegis/models"
 	"github.com/heliantheons/aegis/rpc/hermes"
+	"github.com/heliantheons/common/errs"
 )
 
 var errIdentityUserNotFound = errors.New("user not found")
 
+// ResolveUserIdentity 仅在未找到身份时尝试其他标识；上游故障不降级为不存在。
 func ResolveUserIdentity(ctx context.Context, client *hermes.Client, idpType, principal string) (*models.UserWithDecrypted, *models.UserIdentity, error) {
-	if principal == "" {
-		return nil, nil, errIdentityUserNotFound
-	}
-
-	if user, identity, err := resolveByIdentityTag(ctx, client, idpType, principal); err == nil {
-		return user, identity, nil
-	}
-	if user, identity, err := resolveByOpenID(ctx, client, idpType, principal); err == nil {
-		return user, identity, nil
+	resolvers := []func(context.Context, *hermes.Client, string, string) (*models.UserWithDecrypted, *models.UserIdentity, error){
+		resolveByIdentityTag, resolveByOpenID,
 	}
 	if isEmailPrincipal(principal) {
-		if user, identity, err := resolveByEmail(ctx, client, idpType, principal); err == nil {
-			return user, identity, nil
-		}
+		resolvers = append(resolvers, resolveByEmail)
 	}
 	if isPhonePrincipal(principal) {
-		if user, identity, err := resolveByPhone(ctx, client, idpType, principal); err == nil {
+		resolvers = append(resolvers, resolveByPhone)
+	}
+	for _, resolve := range resolvers {
+		user, identity, err := resolve(ctx, client, idpType, principal)
+		if err == nil {
 			return user, identity, nil
 		}
+		if !errors.Is(err, errIdentityUserNotFound) && !errs.IsKind(err, errs.KindNotFound) {
+			return nil, nil, err
+		}
 	}
-
-	return nil, nil, errIdentityUserNotFound
+	return nil, nil, errs.NotFound("user not found")
 }
 
 func resolveByIdentityTag(ctx context.Context, client *hermes.Client, idpType, principal string) (*models.UserWithDecrypted, *models.UserIdentity, error) {
