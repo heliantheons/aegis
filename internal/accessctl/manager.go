@@ -9,6 +9,7 @@ import (
 	autherrors "github.com/heliantheons/aegis/errors"
 	"github.com/heliantheons/aegis/internal/authenticator/idp"
 	"github.com/heliantheons/aegis/internal/types"
+	"github.com/heliantheons/aegis/internal/user"
 	commonac "github.com/heliantheons/common/accessctl"
 	"github.com/heliantheons/common/crypto/kdf"
 	"github.com/heliantheons/common/errs"
@@ -38,7 +39,7 @@ func NewManager(redisClient pkgredis.Client) *Manager {
 // ProbeLogin 只读评估登录账号当前的失败状态（人机验证 / 锁定）。
 // 若当前 AuthFlow 中人机验证已通过，则清除返回决策中的 Captcha 位。
 func (m *Manager) ProbeLogin(ctx context.Context, flow *types.AuthFlow, principal string) (Decision, error) {
-	if idp.NormalizePasswordPrincipal(principal) == "" {
+	if user.NormalizePrincipal(principal) == "" {
 		return Decision{}, autherrors.NewInvalidRequest("password principal is required")
 	}
 	rule := config.GetAccessCtlRule(config.ACScopeLogin, flow.Connection)
@@ -83,7 +84,7 @@ func (m *Manager) ProbeLoginInit(ctx context.Context, flow *types.AuthFlow, prin
 
 // RecordLoginFailure 记录一次登录凭证失败并评估命中的控制动作（Captcha / RateLimited）。
 func (m *Manager) RecordLoginFailure(ctx context.Context, flow *types.AuthFlow, principal string) (Decision, error) {
-	if idp.NormalizePasswordPrincipal(principal) == "" {
+	if user.NormalizePrincipal(principal) == "" {
 		return Decision{}, nil
 	}
 	rule := config.GetAccessCtlRule(config.ACScopeLogin, flow.Connection)
@@ -100,7 +101,7 @@ func (m *Manager) RecordLoginFailure(ctx context.Context, flow *types.AuthFlow, 
 
 // ResetLoginFailure 在登录认证成功后清理账号失败计数（失败仅告警，不阻断登录）。
 func (m *Manager) ResetLoginFailure(ctx context.Context, flow *types.AuthFlow, principal string) {
-	if idp.NormalizePasswordPrincipal(principal) == "" {
+	if user.NormalizePrincipal(principal) == "" {
 		return
 	}
 	key := types.ACKeyPrefixLoginFail + loginAccountKey(flow, principal)
@@ -193,7 +194,7 @@ func loginAccountKey(flow *types.AuthFlow, principal string) string {
 		clientID = flow.Request.ClientID
 	}
 	if flow.Connection == idp.TypeUser || flow.Connection == idp.TypeStaff {
-		principal = idp.NormalizePasswordPrincipal(principal)
+		principal = user.NormalizePrincipal(principal)
 	}
 	return clientID + ":" + flow.Connection + ":" + kdf.SHA256Hex(principal)
 }

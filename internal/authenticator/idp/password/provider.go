@@ -14,8 +14,8 @@ import (
 	"github.com/heliantheons/aegis/internal/authenticator/idp"
 	"github.com/heliantheons/aegis/internal/opaque"
 	"github.com/heliantheons/aegis/internal/types"
+	"github.com/heliantheons/aegis/internal/user"
 	"github.com/heliantheons/aegis/models"
-	"github.com/heliantheons/aegis/rpc/hermes"
 	"github.com/heliantheons/common/errs"
 	"github.com/heliantheons/common/logger"
 )
@@ -39,15 +39,15 @@ type initiateParams struct {
 // Provider 实现基于 RFC 9807 OPAQUE 的账号密码登录 IDP（供 user / staff 复用）。
 type Provider struct {
 	idpType   string
-	hermes    *hermes.Client
+	users     *user.Service
 	handshake handshake
 }
 
 // NewProvider 创建指定连接类型的 OPAQUE 密码认证 Provider。
-func NewProvider(idpType string, hermesClient *hermes.Client, opaqueSvc *opaque.Service) *Provider {
+func NewProvider(idpType string, userSvc *user.Service, opaqueSvc *opaque.Service) *Provider {
 	return &Provider{
 		idpType:   idpType,
-		hermes:    hermesClient,
+		users:     userSvc,
 		handshake: opaqueSvc,
 	}
 }
@@ -94,7 +94,7 @@ func (p *Provider) Login(ctx context.Context, flow *types.AuthFlow, proof string
 		ctx,
 		flow.ID,
 		p.idpType,
-		idp.NormalizePasswordPrincipal(principal),
+		user.NormalizePrincipal(principal),
 		proof,
 	)
 	if err != nil {
@@ -108,15 +108,15 @@ func (p *Provider) Login(ctx context.Context, flow *types.AuthFlow, proof string
 
 // Resolve 通过 principal 查找用户信息（不验证凭证，用于 delegate 路径）。
 func (p *Provider) Resolve(ctx context.Context, principal string) (*models.TUserInfo, error) {
-	user, identity, err := idp.ResolveUserIdentity(ctx, p.hermes, p.idpType, principal)
+	u, identity, err := p.users.ResolveIdentity(ctx, p.idpType, principal)
 	if err != nil {
 		return nil, err
 	}
 	return &models.TUserInfo{
 		TOpenID:  identity.TOpenID,
-		Nickname: stringValue(user.Nickname),
-		Email:    stringValue(user.Email),
-		Picture:  stringValue(user.Picture),
+		Nickname: u.GetNickname(),
+		Email:    u.GetEmail(),
+		Picture:  u.GetPicture(),
 	}, nil
 }
 
@@ -138,7 +138,7 @@ func (*Provider) Strategies() []string {
 }
 
 func (p *Provider) lookupLoginSubject(ctx context.Context, principal string) (*opaque.LoginSubject, error) {
-	user, identity, err := idp.ResolveUserIdentity(ctx, p.hermes, p.idpType, principal)
+	u, identity, err := p.users.ResolveIdentity(ctx, p.idpType, principal)
 	if err != nil {
 		if errs.IsKind(err, errs.KindNotFound) {
 			return nil, nil
@@ -146,12 +146,12 @@ func (p *Provider) lookupLoginSubject(ctx context.Context, principal string) (*o
 		return nil, err
 	}
 	return &opaque.LoginSubject{
-		OpenID:   user.OpenID,
+		OpenID:   u.OpenID,
 		TOpenID:  identity.TOpenID,
-		Nickname: stringValue(user.Nickname),
-		Email:    stringValue(user.Email),
-		Picture:  stringValue(user.Picture),
-		Active:   user.IsActive(),
+		Nickname: u.GetNickname(),
+		Email:    u.GetEmail(),
+		Picture:  u.GetPicture(),
+		Active:   u.IsActive(),
 	}, nil
 }
 
@@ -163,19 +163,12 @@ func parseInitiateParams(rawParams jsontext.Value) (*initiateParams, error) {
 	if err := json.Unmarshal(rawParams, &params); err != nil {
 		return nil, autherrors.NewInvalidRequest("invalid initiate params")
 	}
-	params.Principal = idp.NormalizePasswordPrincipal(params.Principal)
+	params.Principal = user.NormalizePrincipal(params.Principal)
 	params.KE1 = strings.TrimSpace(params.KE1)
 	if params.Principal == "" || params.KE1 == "" {
 		return nil, autherrors.NewInvalidRequest("params.principal and params.ke1 are required")
 	}
 	return &params, nil
-}
-
-func stringValue(s *string) string {
-	if s == nil {
-		return ""
-	}
-	return *s
 }
 
 func maskIdentifier(identifier string) string {

@@ -18,9 +18,10 @@ import (
 	"github.com/heliantheons/aegis/internal/authenticate"
 	"github.com/heliantheons/aegis/internal/authenticator"
 	"github.com/heliantheons/aegis/internal/authenticator/idp"
-	"github.com/heliantheons/aegis/internal/authenticator/idp/staff"
+	"github.com/heliantheons/aegis/internal/authenticator/idp/password"
 	"github.com/heliantheons/aegis/internal/cache"
 	"github.com/heliantheons/aegis/internal/types"
+	"github.com/heliantheons/aegis/internal/user"
 	"github.com/heliantheons/aegis/rpc/hermes"
 	pkgredis "github.com/heliantheons/common/redis"
 )
@@ -53,7 +54,7 @@ func TestPasswordAccessControlStopsBeforeProviderAndOPRF(t *testing.T) {
 		t.Cleanup(manager.Close)
 		ac := aegisac.NewManager(manager.Redis())
 		registry := authenticator.NewRegistry()
-		registry.Register(authenticate.NewIDPAuthenticator(staff.NewProvider(hermes.New(hermesConn), nil)))
+		registry.Register(authenticate.NewIDPAuthenticator(password.NewProvider(idp.TypeStaff, user.NewService(nil, hermes.New(hermesConn)), nil)))
 		handler := &Handler{authenticateSvc: authenticate.NewService(manager, ac)}
 		flow := types.NewAuthFlow(&types.AuthRequest{AuthorizeRequestBase: types.AuthorizeRequestBase{ClientID: "pallas"}}, time.Minute, time.Hour)
 		flow.SetConnection(idp.TypeStaff)
@@ -83,7 +84,7 @@ func TestPasswordAccessControlStopsBeforeProviderAndOPRF(t *testing.T) {
 		t.Cleanup(manager.Close)
 		ac := aegisac.NewManager(manager.Redis())
 		registry := authenticator.NewRegistry()
-		registry.Register(authenticate.NewIDPAuthenticator(staff.NewProvider(hermes.New(hermesConn), nil)))
+		registry.Register(authenticate.NewIDPAuthenticator(password.NewProvider(idp.TypeStaff, user.NewService(nil, hermes.New(hermesConn)), nil)))
 		handler := &Handler{authenticateSvc: authenticate.NewService(manager, ac)}
 		flow := types.NewAuthFlow(&types.AuthRequest{AuthorizeRequestBase: types.AuthorizeRequestBase{ClientID: "pallas"}}, time.Minute, time.Hour)
 		flow.SetConnection(idp.TypeStaff)
