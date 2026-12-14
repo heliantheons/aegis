@@ -17,7 +17,6 @@ type failingIDPProvider struct {
 	err           error
 	lastFlowID    string
 	lastPrincipal string
-	lastStrategy  string
 }
 
 func (*failingIDPProvider) Type() string                     { return idp.TypeStaff }
@@ -25,7 +24,6 @@ func (*failingIDPProvider) Prepare() *types.ConnectionConfig { return &types.Con
 func (p *failingIDPProvider) Login(_ context.Context, flow *types.AuthFlow, _ string, params ...any) (*models.TUserInfo, error) {
 	p.lastFlowID = flow.ID
 	p.lastPrincipal, _ = idp.LoginPrincipal(params...)
-	p.lastStrategy = idp.LoginStrategy(params...)
 	return nil, p.err
 }
 func (*failingIDPProvider) Resolve(context.Context, string) (*models.TUserInfo, error) {
@@ -55,8 +53,8 @@ func TestIDPProviderFailureClassificationAndStrikes(t *testing.T) {
 			svc := &Service{ac: counter}
 			flow := passwordFlow()
 			_, err := svc.Authenticate(t.Context(), flow, "proof", "alice@example.com", "password")
-			if provider.lastFlowID != flow.ID || provider.lastPrincipal != "alice@example.com" || provider.lastStrategy != "password" {
-				t.Fatalf("Login args = (%q, %q, %q)", provider.lastFlowID, provider.lastPrincipal, provider.lastStrategy)
+			if provider.lastFlowID != flow.ID || provider.lastPrincipal != "alice@example.com" {
+				t.Fatalf("Login args = (%q, %q)", provider.lastFlowID, provider.lastPrincipal)
 			}
 			if counter.strikeCalls != tt.strikes {
 				t.Fatalf("strikes=%d, want %d; error=%v", counter.strikeCalls, tt.strikes, err)

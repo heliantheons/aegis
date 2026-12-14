@@ -89,10 +89,11 @@ func (s *loginACStub) ResetLoginFailure(context.Context, *types.AuthFlow, string
 }
 
 type initiateProviderStub struct {
-	conn  string
-	calls int
-	resp  *idp.InitiateResponse
-	err   error
+	conn       string
+	calls      int
+	loginCalls int
+	resp       *idp.InitiateResponse
+	err        error
 }
 
 func (p *initiateProviderStub) Type() string { return p.conn }
@@ -103,7 +104,8 @@ func (p *initiateProviderStub) Initiate(context.Context, *types.AuthFlow, jsonte
 	p.calls++
 	return p.resp, p.err
 }
-func (*initiateProviderStub) Login(context.Context, *types.AuthFlow, string, ...any) (*models.TUserInfo, error) {
+func (p *initiateProviderStub) Login(context.Context, *types.AuthFlow, string, ...any) (*models.TUserInfo, error) {
+	p.loginCalls++
 	return nil, errors.New("not used")
 }
 func (*initiateProviderStub) Resolve(context.Context, string) (*models.TUserInfo, error) {
@@ -112,6 +114,13 @@ func (*initiateProviderStub) Resolve(context.Context, string) (*models.TUserInfo
 func (*initiateProviderStub) FetchAdditionalInfo(context.Context, string, ...any) (*idp.AdditionalInfo, error) {
 	return nil, errors.New("not used")
 }
+
+type strategyProviderStub struct {
+	initiateProviderStub
+	strategies []string
+}
+
+func (p *strategyProviderStub) Strategies() []string { return p.strategies }
 
 func passwordFlow() *types.AuthFlow {
 	flow := types.NewAuthFlow(&types.AuthRequest{AuthorizeRequestBase: types.AuthorizeRequestBase{ClientID: "pallas"}}, time.Minute, time.Hour)
@@ -316,6 +325,38 @@ func TestInitiateAccessControl(t *testing.T) {
 		resp, err := svc.Initiate(t.Context(), flow, nil)
 		if err != nil || resp == nil || resp.Location == "" || ac.probeInitCalls != 0 || provider.calls != 1 {
 			t.Fatalf("Initiate() = %+v, %v (probeInit=%d provider=%d)", resp, err, ac.probeInitCalls, provider.calls)
+		}
+	})
+
+	t.Run("rejects strategy-driven provider when ConnectionMap disables password strategy", func(t *testing.T) {
+		registry := authenticator.NewRegistry()
+		provider := &strategyProviderStub{
+			initiateProviderStub: initiateProviderStub{conn: types.ConnStaff},
+			strategies:           []string{types.StrategyPassword},
+		}
+		registry.Register(NewIDPAuthenticator(provider))
+		ac := &loginACStub{
+			probeInitErr: errors.New("must not be called"),
+			probeErr:     errors.New("must not be called"),
+		}
+		svc := &Service{ac: ac}
+
+		// ConnectionMap has delegate only (Strategy empty): both Initiate and Authenticate must reject before accessctl/provider.
+		flow := passwordFlow()
+		flow.ConnectionMap[types.ConnStaff].Strategy = nil
+
+		if _, err := svc.Initiate(t.Context(), flow, jsontext.Value(`{"principal":"alice@example.com","ke1":"ke1"}`)); !autherrors.Is(err, autherrors.CodeInvalidRequest) || ac.probeInitCalls != 0 || provider.calls != 0 {
+			t.Fatalf("Initiate() with disabled strategy err=%v probeInit=%d provider=%d, want 400 before probe", err, ac.probeInitCalls, provider.calls)
+		}
+		if _, err := svc.Authenticate(t.Context(), flow, "ke3", "alice@example.com", types.StrategyPassword); !autherrors.Is(err, autherrors.CodeInvalidRequest) || ac.probeCalls != 0 || ac.strikeCalls != 0 || provider.loginCalls != 0 {
+			t.Fatalf("Authenticate() with disabled strategy err=%v probe=%d strikes=%d login=%d, want 400 before probe", err, ac.probeCalls, ac.strikeCalls, provider.loginCalls)
+		}
+
+		// Enabled in ConnectionMap, but request omits strategy: Authenticate must also reject before accessctl/provider.
+		flow.ConnectionMap[types.ConnStaff].Strategy = []string{types.StrategyPassword}
+		flow.SetExtra(types.ExtraKeyStrategy, "")
+		if _, err := svc.Authenticate(t.Context(), flow, "ke3", "alice@example.com", ""); !autherrors.Is(err, autherrors.CodeInvalidRequest) || ac.probeCalls != 0 || ac.strikeCalls != 0 || provider.loginCalls != 0 {
+			t.Fatalf("Authenticate() with missing strategy err=%v probe=%d strikes=%d login=%d, want 400 before probe", err, ac.probeCalls, ac.strikeCalls, provider.loginCalls)
 		}
 	})
 }

@@ -110,6 +110,15 @@ func (a *IDPAuthenticator) CanInitiate() bool {
 	return ok
 }
 
+// SupportedStrategies 返回底层 Provider 声明支持的 strategy 列表；未实现 idp.StrategyProvider 时返回 nil。
+func (a *IDPAuthenticator) SupportedStrategies() []string {
+	sp, ok := a.provider.(idp.StrategyProvider)
+	if !ok {
+		return nil
+	}
+	return sp.Strategies()
+}
+
 // ==================== Exchanger 实现（条件） ====================
 
 // Exchange 用平台授权码换取 principal（如小程序 code 换手机号）

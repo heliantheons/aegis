@@ -129,9 +129,8 @@ func (s *Service) Initiate(ctx context.Context, flow *types.AuthFlow, params jso
 	if !ok || !idpAuth.CanInitiate() {
 		return nil, autherrors.NewInvalidRequestf("connection %s does not support initiate", flow.Connection)
 	}
-	strategy := flow.GetExtra(types.ExtraKeyStrategy)
-	if cfg := flow.GetCurrentConnConfig(); cfg != nil && len(cfg.Strategy) > 0 && !cfg.ContainsStrategy(strategy) {
-		return nil, autherrors.NewInvalidRequestf("strategy %q is not enabled for connection %s", strategy, flow.Connection)
+	if err := validateStrategy(flow, idpAuth); err != nil {
+		return nil, err
 	}
 	if principal := extractInitiatePrincipal(params); principal != "" {
 		if err := s.checkLoginInitProbe(ctx, flow, principal); err != nil {
@@ -158,6 +157,9 @@ func (s *Service) Authenticate(ctx context.Context, flow *types.AuthFlow, params
 	if !ok {
 		return false, autherrors.NewInvalidRequestf("unsupported connection: %s", flow.Connection)
 	}
+	if err := validateStrategy(flow, auth); err != nil {
+		return false, err
+	}
 
 	principal := extractStringParam(params, 1)
 	trackLoginAC := auth.ConnectionType() == types.ConnTypeIDP && strings.TrimSpace(principal) != ""
@@ -168,7 +170,7 @@ func (s *Service) Authenticate(ctx context.Context, flow *types.AuthFlow, params
 	}
 
 	success, err := auth.Authenticate(ctx, flow, params...)
-	if err != nil && !autherrors.Is(err, autherrors.CodeInvalidCredentials) && !autherrors.Is(err, autherrors.CodeInvalidToken) {
+	if err != nil && !isCredentialFailure(err) {
 		return false, err
 	}
 	if success && err == nil {
@@ -322,6 +324,33 @@ func requireCaptchaOnFlow(flow *types.AuthFlow) bool {
 		Verified:   false,
 	}
 	return true
+}
+
+// validateStrategy 依据 flow.ConnectionMap 与 Provider 声明校验当前请求的 strategy 是否允许使用。
+func validateStrategy(flow *types.AuthFlow, auth authenticator.Authenticator) error {
+	idpAuth, ok := auth.(*IDPAuthenticator)
+	if !ok {
+		return nil
+	}
+	strategy := flow.GetExtra(types.ExtraKeyStrategy)
+	cfg := flow.GetCurrentConnConfig()
+	if supported := idpAuth.SupportedStrategies(); len(supported) > 0 {
+		if !slices.Contains(supported, strategy) {
+			return autherrors.NewInvalidRequestf("strategy %q is not supported for connection %s", strategy, flow.Connection)
+		}
+		if cfg == nil || !cfg.ContainsStrategy(strategy) {
+			return autherrors.NewInvalidRequestf("strategy %q is not enabled for connection %s", strategy, flow.Connection)
+		}
+		return nil
+	}
+	if cfg != nil && len(cfg.Strategy) > 0 && !cfg.ContainsStrategy(strategy) {
+		return autherrors.NewInvalidRequestf("strategy %q is not enabled for connection %s", strategy, flow.Connection)
+	}
+	return nil
+}
+
+func isCredentialFailure(err error) bool {
+	return autherrors.Is(err, autherrors.CodeInvalidCredentials) || autherrors.Is(err, autherrors.CodeInvalidToken)
 }
 
 // extractInitiatePrincipal 从初始化 params JSON 中提取可选的 principal 字段。

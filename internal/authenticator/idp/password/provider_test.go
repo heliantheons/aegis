@@ -95,40 +95,8 @@ func testPasswordFlow(connection string, strategies []string) *types.AuthFlow {
 	return flow
 }
 
-func TestProviderInitiateValidatesStrategyAndHandshake(t *testing.T) {
+func TestProviderInitiateHandshake(t *testing.T) {
 	t.Parallel()
-
-	t.Run("rejects missing strategy before lookup", func(t *testing.T) {
-		t.Parallel()
-		hermesStub := &identityLookupStub{}
-		hs := &handshakeStub{}
-		provider := &Provider{idpType: idp.TypeStaff, hermes: hermes.New(hermesStub), handshake: hs}
-		flow := testPasswordFlow(idp.TypeStaff, []string{types.StrategyPassword})
-		flow.SetExtra(types.ExtraKeyStrategy, "")
-		_, err := provider.Initiate(
-			t.Context(),
-			flow,
-			jsontext.Value(`{"principal":"alice@example.com","ke1":"ke1"}`),
-		)
-		if !autherrors.Is(err, autherrors.CodeInvalidRequest) || hermesStub.calls != 0 || hs.beginCalls != 0 {
-			t.Fatalf("err=%v hermes=%d begin=%d, want 400 before side effects", err, hermesStub.calls, hs.beginCalls)
-		}
-	})
-
-	t.Run("rejects connection without password strategy", func(t *testing.T) {
-		t.Parallel()
-		hermesStub := &identityLookupStub{}
-		hs := &handshakeStub{}
-		provider := &Provider{idpType: idp.TypeStaff, hermes: hermes.New(hermesStub), handshake: hs}
-		_, err := provider.Initiate(
-			t.Context(),
-			testPasswordFlow(idp.TypeStaff, []string{"webauthn"}),
-			jsontext.Value(`{"principal":"alice@example.com","ke1":"ke1"}`),
-		)
-		if !autherrors.Is(err, autherrors.CodeInvalidRequest) || hermesStub.calls != 0 || hs.beginCalls != 0 {
-			t.Fatalf("err=%v hermes=%d begin=%d, want 400 when password strategy disabled", err, hermesStub.calls, hs.beginCalls)
-		}
-	})
 
 	t.Run("success preserves principal case and returns ke2 options", func(t *testing.T) {
 		t.Parallel()
@@ -173,16 +141,6 @@ func TestProviderInitiateValidatesStrategyAndHandshake(t *testing.T) {
 
 func TestProviderLoginClassificationAndContext(t *testing.T) {
 	t.Parallel()
-
-	t.Run("rejects non-password strategy", func(t *testing.T) {
-		t.Parallel()
-		hs := &handshakeStub{}
-		provider := &Provider{idpType: idp.TypeStaff, handshake: hs}
-		_, err := provider.Login(t.Context(), &types.AuthFlow{ID: "flow-1"}, "ke3", "alice@example.com", "")
-		if !autherrors.Is(err, autherrors.CodeInvalidRequest) || hs.finishCalls != 0 {
-			t.Fatalf("err=%v finishCalls=%d, want 400 before FinishLogin", err, hs.finishCalls)
-		}
-	})
 
 	tests := []struct {
 		name        string

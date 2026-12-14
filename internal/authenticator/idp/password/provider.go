@@ -21,8 +21,9 @@ import (
 )
 
 var (
-	_ idp.Provider  = (*Provider)(nil)
-	_ idp.Initiator = (*Provider)(nil)
+	_ idp.Provider         = (*Provider)(nil)
+	_ idp.Initiator        = (*Provider)(nil)
+	_ idp.StrategyProvider = (*Provider)(nil)
 )
 
 type handshake interface {
@@ -58,9 +59,6 @@ func (p *Provider) Type() string {
 
 // Initiate 执行 OPAQUE 登录第一步（KE1 → KE2）。
 func (p *Provider) Initiate(ctx context.Context, flow *types.AuthFlow, rawParams jsontext.Value) (*idp.InitiateResponse, error) {
-	if err := p.validateInitiate(flow); err != nil {
-		return nil, err
-	}
 	params, err := parseInitiateParams(rawParams)
 	if err != nil {
 		return nil, err
@@ -90,11 +88,7 @@ func (p *Provider) Initiate(ctx context.Context, flow *types.AuthFlow, rawParams
 // flow: 当前 AuthFlow（用 flow.ID 定位握手会话）
 // proof: OPAQUE KE3 base64
 // params[0]: principal（用户名/邮箱/手机号）
-// params[1]: strategy（必须为 password）
 func (p *Provider) Login(ctx context.Context, flow *types.AuthFlow, proof string, params ...any) (*models.TUserInfo, error) {
-	if idp.LoginStrategy(params...) != types.StrategyPassword {
-		return nil, autherrors.NewInvalidRequest("password strategy is required")
-	}
 	principal, _ := idp.LoginPrincipal(params...)
 	userInfo, err := p.handshake.FinishLogin(
 		ctx,
@@ -138,14 +132,9 @@ func (p *Provider) Prepare() *types.ConnectionConfig {
 	}
 }
 
-func (p *Provider) validateInitiate(flow *types.AuthFlow) error {
-	if flow.GetExtra(types.ExtraKeyStrategy) != types.StrategyPassword {
-		return autherrors.NewInvalidRequest("password strategy is required")
-	}
-	if cfg := flow.ConnectionMap[p.idpType]; cfg != nil && len(cfg.Strategy) > 0 && !cfg.ContainsStrategy(types.StrategyPassword) {
-		return autherrors.NewInvalidRequestf("password strategy is not enabled for connection %s", p.idpType)
-	}
-	return nil
+// Strategies 返回密码认证 Provider 支持的认证策略。
+func (*Provider) Strategies() []string {
+	return []string{types.StrategyPassword}
 }
 
 func (p *Provider) lookupLoginSubject(ctx context.Context, principal string) (*opaque.LoginSubject, error) {

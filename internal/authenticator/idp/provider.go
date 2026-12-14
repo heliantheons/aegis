@@ -43,6 +43,13 @@ type Initiator interface {
 	Initiate(ctx context.Context, flow *types.AuthFlow, params jsontext.Value) (*InitiateResponse, error)
 }
 
+// StrategyProvider 策略驱动型 IDP 的可选能力接口。
+// 实现此接口的 Provider 必须由应用在 ConnectionMap.Strategy 中显式启用其支持的策略，
+// 由编排层统一按 ConnectionMap 校验，Provider 自身不再重复检查 strategy。
+type StrategyProvider interface {
+	Strategies() []string
+}
+
 // LoginPrincipal returns the principal passed as the first extra login param.
 func LoginPrincipal(params ...any) (string, bool) {
 	if len(params) < 1 {
@@ -50,18 +57,6 @@ func LoginPrincipal(params ...any) (string, bool) {
 	}
 	principal, ok := params[0].(string)
 	return principal, ok && principal != ""
-}
-
-// LoginStrategy returns the strategy passed as the second extra login param.
-func LoginStrategy(params ...any) string {
-	if len(params) < 2 {
-		return ""
-	}
-	strategy, ok := params[1].(string)
-	if !ok {
-		return ""
-	}
-	return strategy
 }
 
 // InitiateResponse IDP 认证入口响应。
