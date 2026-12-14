@@ -203,9 +203,6 @@ func challengeTargetKey(ch *types.Challenge) string {
 }
 
 func isCaptchaVerified(flow *types.AuthFlow) bool {
-	if flow == nil || flow.ConnectionMap == nil {
-		return false
-	}
-	cfg, ok := flow.ConnectionMap[types.ConnCaptcha]
-	return ok && cfg != nil && cfg.Verified
+	cfg := flow.ConnectionMap[types.ConnCaptcha]
+	return cfg != nil && cfg.Verified
 }

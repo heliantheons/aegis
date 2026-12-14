@@ -27,28 +27,17 @@ func (cm *Manager) SetAuthCode(ctx context.Context, code string, data []byte, tt
 // ConsumeAuthCode 原子消费授权码并返回终态 AuthFlow JSON（读取并删除，防止重放攻击）
 // 使用 Lua 脚本保证 get-and-delete 的原子性，授权码只能被消费一次
 func (cm *Manager) ConsumeAuthCode(ctx context.Context, code string) ([]byte, error) {
-	prefix := config.GetCacheKeyPrefix("auth_code")
-	key := prefix + code
-	// Lua 脚本: 读取 -> 删除 -> 返回数据；不存在则返回 nil
-	script := "local d=redis.call('GET',KEYS[1]) if not d then return nil end redis.call('DEL',KEYS[1]) return d"
-	result, err := cm.redis.Eval(ctx, script, []string{key})
+	key := config.GetCacheKeyPrefix("auth_code") + code
+	data, err := cm.getDel(ctx, key)
 	if err != nil {
-		// Lua 脚本返回 nil（key 不存在）→ 授权码未找到（已使用或已过期）
 		if errors.Is(err, pkgredis.ErrNil) {
 			logger.Warnf("[Token] 授权码消费失败 - 原因: code 已使用或不存在 (Redis key 不存在)")
-			return nil, ErrAuthCodeNotFound
+			return nil, ErrNotFound
 		}
 		logger.Errorf("[Token] 授权码消费失败 - Redis eval 错误: %v", err)
 		return nil, fmt.Errorf("consume auth code failed: %w", err)
 	}
-
-	data, ok := result.(string)
-	if !ok {
-		logger.Warnf("[Token] 授权码消费失败 - 原因: Redis 返回格式异常")
-		return nil, ErrAuthCodeNotFound
-	}
-
-	return []byte(data), nil
+	return data, nil
 }
 
 // ==================== RefreshToken（Redis）====================
@@ -95,7 +84,7 @@ func (cm *Manager) GetRefreshToken(ctx context.Context, token string) (*RefreshT
 	data, err := cm.redis.Get(ctx, prefix+token)
 	if err != nil {
 		logger.Errorf("[Manager] GetRefreshToken redis get failed: %v", err)
-		return nil, ErrRefreshTokenNotFound
+		return nil, ErrNotFound
 	}
 
 	var rt RefreshToken

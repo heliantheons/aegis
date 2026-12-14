@@ -11,9 +11,11 @@ import (
 	autherrors "github.com/heliantheons/aegis/errors"
 	aegisac "github.com/heliantheons/aegis/internal/accessctl"
 	"github.com/heliantheons/aegis/internal/authenticator"
+	"github.com/heliantheons/aegis/internal/cache"
 	"github.com/heliantheons/aegis/internal/types"
 	"github.com/heliantheons/aegis/models"
 	"github.com/heliantheons/common/errs"
+	pkgredis "github.com/heliantheons/common/redis"
 )
 
 type authenticationStub struct {
@@ -244,5 +246,64 @@ func TestSetConnectionsIncludesGlobalCaptchaForDynamicChallenge(t *testing.T) {
 	}
 	if slices.Contains(conns[types.ConnStaff].Require, types.ConnCaptcha) {
 		t.Fatalf("SetConnections() unexpectedly forced captcha in staff.Require: %v", conns[types.ConnStaff].Require)
+	}
+}
+
+type staticFlowRedis struct {
+	pkgredis.Client
+	payload string
+}
+
+func (r *staticFlowRedis) Get(context.Context, string) (string, error) {
+	return r.payload, nil
+}
+
+func TestGetFlowValidatesInvariantsAtBoundary(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		payload string
+		wantErr bool
+	}{
+		{
+			name:    "missing id",
+			payload: `{"request":{"client_id":"pallas"}}`,
+			wantErr: true,
+		},
+		{
+			name:    "missing request",
+			payload: `{"id":"flow-1"}`,
+			wantErr: true,
+		},
+		{
+			name:    "valid flow",
+			payload: `{"id":"flow-1","request":{"client_id":"pallas"}}`,
+			wantErr: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			manager := cache.NewManager(nil, &staticFlowRedis{payload: tt.payload})
+			t.Cleanup(manager.Close)
+			svc := &Service{cache: manager}
+
+			flow, err := svc.GetFlow(t.Context(), "flow-1")
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("GetFlow() err = %v, wantErr = %v", err, tt.wantErr)
+			}
+			if tt.wantErr {
+				validated := svc.GetAndValidateFlow(t.Context(), "flow-1")
+				if !validated.Failed() || validated.Error == nil || validated.Error.Code != autherrors.CodeFlowNotFound {
+					t.Fatalf("GetAndValidateFlow() = %+v, want failed with CodeFlowNotFound", validated)
+				}
+				return
+			}
+			if flow == nil || flow.ID != "flow-1" || flow.Request == nil || flow.Request.ClientID != "pallas" {
+				t.Fatalf("GetFlow() = %+v, want complete flow", flow)
+			}
+		})
 	}
 }

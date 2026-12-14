@@ -1,7 +1,9 @@
 package cache
 
 import (
+	"context"
 	"errors"
+	"fmt"
 
 	"github.com/dgraph-io/ristretto/v2"
 
@@ -14,14 +16,9 @@ import (
 
 // 错误定义
 var (
-	ErrAuthFlowNotFound     = errors.New("auth flow not found")
-	ErrAuthFlowExpired      = errors.New("auth flow expired")
-	ErrAuthCodeNotFound     = errors.New("authorization code not found")
-	ErrRefreshTokenNotFound = errors.New("refresh token not found")
-	ErrRefreshTokenExpired  = errors.New("refresh token expired")
-	ErrRefreshTokenRevoked  = errors.New("refresh token revoked")
-	ErrUserNotFound         = errors.New("user not found")
-	ErrOTPNotFound          = errors.New("otp not found")
+	ErrNotFound            = errors.New("cache entry not found")
+	ErrRefreshTokenExpired = errors.New("refresh token expired")
+	ErrRefreshTokenRevoked = errors.New("refresh token revoked")
 )
 
 // Manager 缓存管理器
@@ -101,4 +98,29 @@ func (cm *Manager) Close() {
 	cm.appIDPConfigCache.Close()
 	cm.challengeConfigCache.Close()
 	cm.ssoKeyCache.Close()
+}
+
+const getDelScript = `
+local value = redis.call("GET", KEYS[1])
+if not value then
+  return nil
+end
+redis.call("DEL", KEYS[1])
+return value
+`
+
+// getDel 原子读取并删除 Redis key；key 不存在时返回 pkgredis.ErrNil。
+func (cm *Manager) getDel(ctx context.Context, key string) ([]byte, error) {
+	value, err := cm.redis.Eval(ctx, getDelScript, []string{key})
+	if err != nil {
+		return nil, err
+	}
+	switch v := value.(type) {
+	case string:
+		return []byte(v), nil
+	case []byte:
+		return v, nil
+	default:
+		return nil, fmt.Errorf("unexpected redis value %T", value)
+	}
 }

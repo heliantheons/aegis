@@ -13,18 +13,6 @@ import (
 	pkgredis "github.com/heliantheons/common/redis"
 )
 
-// ErrOAuthTransactionNotFound indicates an invalid, expired, or already-consumed state.
-var ErrOAuthTransactionNotFound = errors.New("oauth transaction not found")
-
-const consumeOAuthTransactionScript = `
-local value = redis.call("GET", KEYS[1])
-if not value then
-  return nil
-end
-redis.call("DEL", KEYS[1])
-return value
-`
-
 // SaveOAuthTransaction persists a short-lived upstream OAuth transaction by its random state.
 func (cm *Manager) SaveOAuthTransaction(ctx context.Context, tx *idp.OAuthTransaction, ttl time.Duration) error {
 	if tx == nil || tx.State == "" || ttl <= 0 {
@@ -40,24 +28,14 @@ func (cm *Manager) SaveOAuthTransaction(ctx context.Context, tx *idp.OAuthTransa
 // ConsumeOAuthTransaction atomically reads and deletes a state transaction.
 func (cm *Manager) ConsumeOAuthTransaction(ctx context.Context, state string) (*idp.OAuthTransaction, error) {
 	if state == "" {
-		return nil, ErrOAuthTransactionNotFound
+		return nil, ErrNotFound
 	}
-	value, err := cm.redis.Eval(ctx, consumeOAuthTransactionScript, []string{oauthTransactionKey(state)})
+	encoded, err := cm.getDel(ctx, oauthTransactionKey(state))
 	if err != nil {
 		if errors.Is(err, pkgredis.ErrNil) {
-			return nil, ErrOAuthTransactionNotFound
+			return nil, ErrNotFound
 		}
 		return nil, fmt.Errorf("consume oauth transaction: %w", err)
-	}
-
-	var encoded []byte
-	switch v := value.(type) {
-	case string:
-		encoded = []byte(v)
-	case []byte:
-		encoded = v
-	default:
-		return nil, fmt.Errorf("consume oauth transaction: unexpected redis value %T", value)
 	}
 
 	var tx idp.OAuthTransaction
