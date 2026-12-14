@@ -417,8 +417,8 @@ func TestOPAQUEPasswordResetUnauthenticatedAndAuthenticatedFlows(t *testing.T) {
 	finishRec := doJSON(t, router, http.MethodPost, "/api/password/"+beginResp.UID, nil, map[string]any{
 		"registration_record": regRecordB64,
 	})
-	if finishRec.Code != http.StatusOK {
-		t.Fatalf("POST /api/password/:uid status = %d, want 200, body=%s", finishRec.Code, finishRec.Body.String())
+	if finishRec.Code != http.StatusNoContent || finishRec.Body.Len() != 0 {
+		t.Fatalf("POST /api/password/:uid = %d %q, want 204 empty body", finishRec.Code, finishRec.Body.String())
 	}
 
 	// Replaying Finish with same uid must be rejected (422)

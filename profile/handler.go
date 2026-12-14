@@ -530,7 +530,7 @@ func (h *Handler) FinishPasswordReset(c *gin.Context) {
 	if openid != "" {
 		h.userCache.InvalidateUser(ctx, openid)
 	}
-	c.JSON(http.StatusOK, gin.H{"success": true})
+	c.Status(http.StatusNoContent)
 }
 
 func (h *Handler) writeError(c *gin.Context, err error) {

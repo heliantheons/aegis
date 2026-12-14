@@ -37,7 +37,7 @@ Go 服务端通过独立模块 `common/crypto/password` 调用 OPAQUE，使用 `
    - 服务端原子消费 `ChallengeToken` JTI，执行 OPRF 盲化评估并在 Redis 写入 60s 一次性会话 `auth:opaque:reg:<uid>`，返回 `{ "uid", "registration_response" }`。
 3. `POST /api/password/:uid`：
    - Body：`{ "registration_record": "<base64url>" }`
-   - 服务端原子消费 `auth:opaque:reg:<uid>`，校验并 upsert `t_user_credential`（`type = "password"`），失效用户本地缓存，返回 `{ "success": true }`。
+   - 服务端原子消费 `auth:opaque:reg:<uid>`，校验并 upsert `t_user_credential`（`type = "password"`），失效用户本地缓存，返回 `204 No Content`。
 
 ## 4. 密码登录（复用两步 IDP 仪式）
 
