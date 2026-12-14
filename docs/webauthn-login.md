@@ -53,8 +53,7 @@
 │                                                                          │
 │  authenticator.GlobalRegistry()                                          │
 │    ├─ idp/passkey.Provider   ── Discoverable Login (无用户名)             │
-│    ├─ idp/user.Provider      ── 账号密码 / delegate                       │
-│    ├─ idp/staff.Provider      ── 运营者账号                                │
+│    ├─ idp/password.Provider  ── 账号密码 / delegate（user & staff）         │
 │    ├─ factor/webauthn        ── MFA 二次验证                              │
 │    └─ ...                                                                │
 │                                                                          │

@@ -3,23 +3,21 @@ package factor
 import (
 	"context"
 	"fmt"
-	"net/mail"
 
 	"github.com/heliantheons/aegis/internal/authenticator/webauthn"
 	"github.com/heliantheons/aegis/internal/types"
-	"github.com/heliantheons/aegis/models"
-	"github.com/heliantheons/aegis/rpc/hermes"
+	"github.com/heliantheons/aegis/internal/user"
 )
 
 // WebAuthnProvider WebAuthn 认证因子 Provider
 // 用于验证场景（区别于 Passkey IDP 的无密码登录场景）
 type WebAuthnProvider struct {
 	webauthnSvc *webauthn.Service
-	users       *hermes.Client
+	users       *user.Service
 }
 
 // NewWebAuthnProvider 创建 WebAuthn 认证因子 Provider
-func NewWebAuthnProvider(webauthnSvc *webauthn.Service, users *hermes.Client) *WebAuthnProvider {
+func NewWebAuthnProvider(webauthnSvc *webauthn.Service, users *user.Service) *WebAuthnProvider {
 	return &WebAuthnProvider{
 		webauthnSvc: webauthnSvc,
 		users:       users,
@@ -40,17 +38,17 @@ func (p *WebAuthnProvider) Initiate(ctx context.Context, challenge *types.Challe
 		return fmt.Errorf("channel is required for webauthn factor")
 	}
 
-	user, err := p.resolveUser(ctx, challenge.Channel)
+	u, err := p.users.ResolveByPrincipal(ctx, challenge.Channel)
 	if err != nil {
 		return fmt.Errorf("resolve webauthn user: %w", err)
 	}
 
-	existingCredentials, err := p.webauthnSvc.ListCredentials(ctx, user.OpenID)
+	existingCredentials, err := p.webauthnSvc.ListCredentials(ctx, u.OpenID)
 	if err != nil {
 		return fmt.Errorf("list webauthn credentials: %w", err)
 	}
 
-	options, err := p.webauthnSvc.InitializeAuthentication(ctx, challenge.ID, user, existingCredentials, challenge.ExpiresIn())
+	options, err := p.webauthnSvc.InitializeAuthentication(ctx, challenge.ID, u, existingCredentials, challenge.ExpiresIn())
 	if err != nil {
 		return err
 	}
@@ -82,20 +80,4 @@ func (p *WebAuthnProvider) Prepare() *types.ConnectionConfig {
 		Connection: TypeWebAuthn,
 		Identifier: p.webauthnSvc.GetRPID(),
 	}
-}
-
-func (p *WebAuthnProvider) resolveUser(ctx context.Context, principal string) (*models.UserWithDecrypted, error) {
-	if p.users == nil {
-		return nil, fmt.Errorf("user provider is not configured")
-	}
-
-	if user, err := p.users.GetUserByOpenID(ctx, principal); err == nil {
-		return user, nil
-	}
-
-	if _, err := mail.ParseAddress(principal); err == nil {
-		return p.users.GetUserByEmail(ctx, principal)
-	}
-
-	return p.users.GetUserByPhone(ctx, principal)
 }

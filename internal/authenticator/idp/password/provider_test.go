@@ -16,6 +16,7 @@ import (
 	"github.com/heliantheons/aegis/internal/opaque"
 	hermesv1 "github.com/heliantheons/aegis/internal/rpc/hermes/v1"
 	"github.com/heliantheons/aegis/internal/types"
+	"github.com/heliantheons/aegis/internal/user"
 	"github.com/heliantheons/aegis/models"
 	"github.com/heliantheons/aegis/rpc/hermes"
 	"github.com/heliantheons/common/errs"
@@ -102,7 +103,7 @@ func TestProviderInitiateHandshake(t *testing.T) {
 		t.Parallel()
 		hermesStub := &identityLookupStub{}
 		hs := &handshakeStub{beginKE2: "ke2-value"}
-		provider := &Provider{idpType: idp.TypeUser, hermes: hermes.New(hermesStub), handshake: hs}
+		provider := &Provider{idpType: idp.TypeUser, users: user.NewService(nil, hermes.New(hermesStub)), handshake: hs}
 		flow := testPasswordFlow(idp.TypeUser, []string{types.StrategyPassword})
 		resp, err := provider.Initiate(
 			t.Context(),
@@ -127,7 +128,7 @@ func TestProviderInitiateHandshake(t *testing.T) {
 	t.Run("maps invalid opaque message to 400", func(t *testing.T) {
 		t.Parallel()
 		hs := &handshakeStub{beginErr: opaque.ErrInvalidMessage}
-		provider := &Provider{idpType: idp.TypeStaff, hermes: hermes.New(&identityLookupStub{}), handshake: hs}
+		provider := &Provider{idpType: idp.TypeStaff, users: user.NewService(nil, hermes.New(&identityLookupStub{})), handshake: hs}
 		_, err := provider.Initiate(
 			t.Context(),
 			testPasswordFlow(idp.TypeStaff, []string{types.StrategyPassword}),
