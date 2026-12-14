@@ -463,7 +463,7 @@ func (s *Service) consumeAuthCodeFlow(ctx context.Context, code string) (*types.
 	flowData, err := s.cache.ConsumeAuthCode(ctx, code)
 	if err != nil {
 		desc := "invalid authorization code"
-		if errors.Is(err, cache.ErrAuthCodeNotFound) {
+		if errors.Is(err, cache.ErrNotFound) {
 			desc = "authorization code not found or already used"
 		}
 		logger.Warnf("[Token] 阶段1 失败 - %s: %v", desc, err)

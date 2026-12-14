@@ -64,7 +64,7 @@ func (cm *Manager) GetOTP(ctx context.Context, key string) (string, error) {
 	prefix := config.GetCacheKeyPrefix("otp")
 	code, err := cm.redis.Get(ctx, prefix+key)
 	if err != nil {
-		return "", ErrOTPNotFound
+		return "", ErrNotFound
 	}
 	return code, nil
 }

@@ -20,7 +20,7 @@ func (cm *Manager) GetAuthFlow(ctx context.Context, flowID string) ([]byte, erro
 	prefix := config.GetCacheKeyPrefix("auth_flow")
 	data, err := cm.redis.Get(ctx, prefix+flowID)
 	if err != nil {
-		return nil, ErrAuthFlowNotFound
+		return nil, ErrNotFound
 	}
 	return []byte(data), nil
 }

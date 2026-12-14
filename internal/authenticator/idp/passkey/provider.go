@@ -39,9 +39,6 @@ func (*Provider) Type() string {
 // flow: 当前 AuthFlow（用 flow.ID 定位当前流程绑定的 ceremony）
 // proof: WebAuthn assertion JSON
 func (p *Provider) Login(ctx context.Context, flow *types.AuthFlow, proof string, _ ...any) (*models.TUserInfo, error) {
-	if flow == nil || flow.ID == "" {
-		return nil, errors.New("auth flow id is required")
-	}
 	if proof == "" {
 		return nil, errors.New("webauthn assertion is required")
 	}

@@ -72,7 +72,7 @@ func TestOAuthTransactionIsConsumedOnce(t *testing.T) {
 		t.Errorf("consumed transaction = %#v, want %#v", got, tx)
 	}
 
-	if _, err := manager.ConsumeOAuthTransaction(context.Background(), tx.State); !errors.Is(err, ErrOAuthTransactionNotFound) {
-		t.Fatalf("second ConsumeOAuthTransaction() error = %v, want %v", err, ErrOAuthTransactionNotFound)
+	if _, err := manager.ConsumeOAuthTransaction(context.Background(), tx.State); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("second ConsumeOAuthTransaction() error = %v, want %v", err, ErrNotFound)
 	}
 }

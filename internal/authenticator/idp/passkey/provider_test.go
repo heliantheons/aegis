@@ -124,10 +124,6 @@ func TestPasskeyInitiateAndLoginUseFlowSingleSlot(t *testing.T) {
 		t.Fatalf("redis entries = %d, want 1 overwritten ceremony under %q", len(redisStub.values), wantKey)
 	}
 
-	if _, err := provider.Login(t.Context(), nil, `{}`); err == nil || !strings.Contains(err.Error(), "auth flow id") {
-		t.Fatalf("Login() without flow error = %v, want auth flow id error", err)
-	}
-
 	if _, err := provider.Login(t.Context(), &types.AuthFlow{ID: "other-flow"}, `{}`); err == nil || !strings.Contains(err.Error(), "ceremony not found") {
 		t.Fatalf("Login() with foreign flow error = %v, want ceremony not found", err)
 	}

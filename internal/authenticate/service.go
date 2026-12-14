@@ -2,6 +2,7 @@ package authenticate
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -94,6 +95,10 @@ func (s *Service) GetFlow(ctx context.Context, flowID string) (*types.AuthFlow, 
 	if err := json.Unmarshal(data, &flow); err != nil {
 		logger.Errorf("[Authenticate] 反序列化 Flow 失败 - FlowID: %s, Error: %v", flowID, err)
 		return nil, fmt.Errorf("unmarshal flow: %w", err)
+	}
+	if flow.ID == "" || flow.Request == nil {
+		logger.Errorf("[Authenticate] Flow 数据不完整 - FlowID: %s", flowID)
+		return nil, errors.New("incomplete auth flow")
 	}
 
 	return &flow, nil
