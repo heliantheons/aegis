@@ -49,15 +49,6 @@ Go 服务端通过独立模块 `common/crypto/password` 调用 OPAQUE，使用 `
    - 错误密码、空/无效 KE3 和伪记录统一是认证失败，由登录访问控制层计数；Redis/Hermes 等系统故障不计用户失败。
    - `/api/idps` 在用户查询与 OPRF 运算前调用已有的[登录限流](login-rate-limits.md)检查；OPAQUE 握手实现不保存限流计数，也不定义限流策略。
 
-## 5. 客户端参数与互操作验证
+## 5. 客户端参数约定
 
 浏览器采用 `@serenity-kit/opaque` 的 `memory-constrained` 参数，避免原 `rfc-recommended` 接近 2 GiB 的内存消耗。注册和登录参数固定一致；已使用原参数生成的记录需重新设置密码，不能无提示切换或自动尝试不同参数。AKE Context 当前为空，Server Identity 固定为 `aegis`。
-
-Go 回归使用相同 Argon2id 参数；跨语言验证直接执行 Pallas 的 `src/utils/opaque.ts`（Rust/WASM 客户端）与 Aegis OPAQUE Service（Go 服务端）：
-
-```bash
-cd ../pallas
-node --experimental-strip-types scripts/test-opaque-interop.ts /path/to/aegis
-```
-
-覆盖注册、正确/错误密码、伪用户、AuthFlow 绑定与 KE3 重放。测试只使用内存凭证/会话和固定测试 Seed，不读取部署密钥，不证明已经完成完整密码学审计。
