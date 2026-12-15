@@ -25,13 +25,13 @@
    - 不引入 `allow` / `deny` 规则对冲——可达即有权限，不可达即无权限；管理端通过全量检索和 `EXPLAIN` 定位全部授予路径，精准删边或收缩 `Policy` 完成**权限裁剪**。
 2. **只有 `Relation` + `Policy`，不引入多余概念**：
    - **`Policy`**：服务内预制的、常驻内存的 `scope / op` 集合（`scopes[]`），预热编译为位图；
-   - **`Relation`**：服务内实体之间的常驻关系边（如 `member`、`*`）以及通过 `@<policy_id>` 声明挂载的策略边。
+   - **`Relation`**：服务内实体之间的三类纯图论边——任意业务命名的普通聚合边（如 `members`、`belongs_to`、`in_dept`）、策略边（`@<policy_id>`）与资源层级透传边（`*`）。权限图严格遵循**「建边即赋权」**，不混存无权业务展示关系（如 `followed`、`created_by`）。
 3. **按 `service_id` 严格隔离，不存在 `global`**：
    - 每个服务（含 `hermes` 自身）独立拥有自己的 `t_policy`、`t_relationship`、内存图快照与权限前缀树；
    - 同服务下的多个应用共享该服务的同一张图（打破“单应用孤岛”），调用方应用的能力上限通过按位交集（`userMask & appMask`）统一约束；不同服务间完全隔离，彻底避免多服务内存爆炸、全局位图膨胀与跨服务刷新抖动。
 4. **零表达式 DSL，一切归约为“传递 + 可达性”**：
    - `scope` 构成段级压缩前缀树（Radix Trie），天然支持向下覆盖；
-   - 约定 `member` 为成员穿透边（`user:u1 -member-> group:dev` 且 `group:dev -@p-> target` 则继承 `@p`），针对组自身的管理边止步于组节点，无需造 `group:dev#member` 这类 `#` 伪节点；
+   - 引擎**无内置“用户组”概念，也不硬编码 `member` 等关系名**，一切归约为两阶段纯图论状态机：**`(普通聚合边)* → @<policy_id>（赋权跃迁）→ (* 透传边)*`**。任意非 `@`、非 `*` 的普通边在赋权前传递主体可达；经过 `@<policy_id>` 进入持权态后，只沿 `*` 向下透传位图，不再沿普通边行走，也不再二次激活下游 `@<policy_id>`——天然杜绝管理权限串权与向上倒灌，无需 `#` 伪节点；需对同一群人细分权限时，按“角色即 `Policy`”原则直接加一层普通中间节点即可；
    - 不写死固定等级大小（如 `admin > developer`），权限覆盖面完全由位图决定。
 5. **常驻图 + `edges` 临时桥接 + `List` 参数下推**：
    - 权限库只存稳态关系，不灌入业务库的百万级明细表；
@@ -48,12 +48,16 @@
 
 | 符号 | 语义 | 示例 |
 | --- | --- | --- |
-| `:` | 实体节点标识（纯实体 `type:id`，单列直存，无 `#` 伪节点） | `user:u1`、`group:dev`、`domain:platform`、`app:atlas` |
+| `:` | 实体节点标识（纯实体 `type:id`，单列直存，无 `#` 伪节点） | `user:u1`、`team:dev`、`domain:platform`、`app:atlas` |
 | `/` | `scope / op` 前缀树路径分隔（段级边界，天然向下覆盖） | `domain/application/create`、`app/code/debug` |
 | `@` | **严格声明引用 `t_policy` 中的预制常驻策略** | `@domain_developer`、`@app_developer`、`@domain_admin` |
 | `*` | 层级全位透传关系（从上到下携带位图原样传递） | `domain:platform -*-> app:atlas` |
 
-> 节点穿透约定：只有 `member` 边穿透用户组节点继续向外传递；指向组的 `@policy` 等管理边止步于组节点本身，仅用于判定“能否管理该组”，不会让组管理员误继承组员的业务权限。
+> 两阶段图遍历约定（零硬编码关系名、零内置“用户组”概念）：
+> - **相位 1（主体聚合，未持权）**：任意非 `@`、非 `*` 的普通关系边（业务自由命名，如 `member`、`members`、`belongs_to`、`in_dept`）均可传递主体可达；角色本身由 `@<policy_id>` 表达，需要对人群再细分一层时直接加一层普通节点即可。
+> - **赋权跃迁（`@<policy_id>`）**：进入相位 2 并将策略位图注入目标节点；进入相位 2 后**不再**沿普通关系边继续行走，也**不再**二次激活下游 `@<policy_id>`（例如 `user:hr -@team_admin-> team:sub -members-> team:parent -@dev-> domain:platform` 止步于 `team:sub`，既不继承 `@dev`，也不向上倒灌到 `team:parent`）。
+> - **相位 2（权限透传，已持权）**：仅沿 `*` 边携带已得位图向下透传（如 `domain:platform -*-> app:atlas`），`*` 不参与相位 1 的主体聚合。
+> - **建边纪律**：权限图只存授权/归属/透传边，严禁混存非授权展示关系（如 `followed`、`created_by`）。
 
 ---
 
@@ -126,11 +130,11 @@ CREATE TABLE IF NOT EXISTS t_relationship (
     CONSTRAINT uk_relationship UNIQUE (service_id, entity, relation, target) INCLUDE (expires_at)
 );
 
-COMMENT ON TABLE  t_relationship            IS '服务内常驻关系图边（member 穿透组、* 层级透传、@<policy_id> 挂载预制策略）';
+COMMENT ON TABLE  t_relationship            IS '服务内常驻关系图边（任意普通边=相位1聚合、@<policy_id>=赋权跃迁、*=相位2位图透传）';
 COMMENT ON COLUMN t_relationship.service_id IS '所属服务 ID（严格按服务隔离）';
-COMMENT ON COLUMN t_relationship.entity     IS '起点节点（type:id，如 user:u1、group:dev、domain:platform）';
-COMMENT ON COLUMN t_relationship.relation   IS '关系或策略边（member / * / @domain_developer 等）';
-COMMENT ON COLUMN t_relationship.target     IS '终点节点（type:id，如 group:dev、domain:platform、app:atlas）';
+COMMENT ON COLUMN t_relationship.entity     IS '起点节点（type:id，如 user:u1、team:dev、domain:platform）';
+COMMENT ON COLUMN t_relationship.relation   IS '边类型与业务标签（任意非@非*普通聚合边如 members/in_dept、策略边 @<policy_id>、或透传边 *）';
+COMMENT ON COLUMN t_relationship.target     IS '终点节点（type:id，如 team:dev、domain:platform、app:atlas）';
 COMMENT ON COLUMN t_relationship.expires_at IS '过期时间（NULL=永不过期；支持临时授权到期实时失效）';
 
 -- 2. 中小服务全量预热 + 管理端按服务列表游标分页
@@ -142,7 +146,7 @@ CREATE INDEX idx_relationship_skeleton
     ON t_relationship (service_id, _id)
     WHERE NOT starts_with(entity, 'user:');
 
--- 4. 反向遍历 + 游标分页（查某组有哪些成员 / 谁连向某资源）
+-- 4. 反向遍历 + 游标分页（查谁连向某中间节点或某资源）
 CREATE INDEX idx_relationship_reverse
     ON t_relationship (service_id, target, relation, _id)
     INCLUDE (entity, expires_at);
@@ -187,7 +191,7 @@ CREATE INDEX idx_authz_change_created_at
 
 ### 4.4 现有周边表对齐
 
-- **`t_group`**：保持不变，继续作为 `group:<group_id>` 的元数据表（本来就带 `service_id NOT NULL`），成员关系边存进 `t_relationship`；
+- **`t_group`**：仅作为业务侧可选的 `group:<group_id>` 展示名/描述元数据表（本来就带 `service_id NOT NULL`），Aegis 引擎不感知“用户组”概念；实体间的聚合关系边统一存进 `t_relationship`（边名由业务自定）；
 - **`t_application_service_relation`**：同样按 `service_id` 隔离，后续可收口为该 `service_id` 下的 `app:<app_id> -@<cap_policy>-> service:<service_id>` 边。
 
 ### 4.5 示例数据
@@ -199,20 +203,27 @@ CREATE INDEX idx_authz_change_created_at
 INSERT INTO t_policy (service_id, policy_id, name, scopes, description) VALUES
     ('hermes', 'domain_developer', '域开发者',   ARRAY['domain/application/create', 'app/code'],     '可创建应用并开发域下应用'),
     ('hermes', 'app_developer',    '应用开发者', ARRAY['app/code'],                                  '仅开发指定应用，不可在域下新建应用'),
-    ('hermes', 'domain_admin',     '域管理员',   ARRAY['domain/application/create', 'domain/delete'], '可创建应用、管理与删除域');
+    ('hermes', 'domain_admin',     '域管理员',   ARRAY['domain/application/create', 'domain/delete'], '可创建应用、管理与删除域'),
+    ('hermes', 'team_admin',       '团队管理员', ARRAY['team/member/write'],                         '仅管理指定团队本身');
     -- 若需让某策略严格涵盖另一策略的全部 scope，可在 scopes 中直接包含 '@domain_admin'
 
--- 2. 常驻关系边（@ 明确声明挂了 t_policy，无 #）
+-- 2. 常驻关系边（普通边名自由定义、@ 声明挂了 t_policy、* 透传位图，无 #、无内置用户组概念）
 INSERT INTO t_relationship (service_id, entity, relation, target) VALUES
-    ('hermes', 'user:u1',         'member',            'group:dev'),
-    ('hermes', 'group:dev',       '@domain_developer', 'domain:platform'),
+    ('hermes', 'user:u1',         'members',           'team:dev'),
+    ('hermes', 'user:lead',       'members',           'team:dev_leads'),
+    ('hermes', 'team:dev_leads',  'members',           'team:dev'),        -- 多加一层普通节点细分人群，无需 #
+    ('hermes', 'team:dev_leads',  '@team_admin',       'team:dev'),        -- 负责人可管理 team:dev 本身
+    ('hermes', 'team:dev',        '@domain_developer', 'domain:platform'),
+    ('hermes', 'user:hr',         '@team_admin',       'team:dev'),        -- HR 仅管理 team:dev，不继承 @domain_developer
     ('hermes', 'user:u3',         '@domain_admin',     'domain:platform'),
     ('hermes', 'user:u2',         '@app_developer',    'app:atlas'),
-    ('hermes', 'domain:platform', '*',                 'app:atlas'); -- 稳态层级可落库；动态业务归属在 Check 时由 edges 传入
+    ('hermes', 'domain:platform', '*',                 'app:atlas');       -- 稳态层级可落库；动态业务归属在 Check 时由 edges 传入
 ```
 
 行为验证：
-- **`user:u1`**（域开发者）：`user:u1 -member-> group:dev -@domain_developer-> domain:platform` → 可达 `domain/application/create`；沿 `domain:platform -*-> app:atlas`（常驻或 `edges` 传入）透传 → 在 `app:atlas` 同样可达 `app/code/*`。
+- **`user:u1`**（域开发者）：`user:u1 -members-> team:dev -@domain_developer-> domain:platform` → 可达 `domain/application/create`；沿 `domain:platform -*-> app:atlas`（常驻或 `edges` 传入）透传 → 在 `app:atlas` 同样可达 `app/code/*`。
+- **`user:lead`**（研发负责人）：通过多加一层 `team:dev_leads`，既沿 `team:dev_leads -members-> team:dev` 继承普通成员的全部 `@domain_developer` 权限，又对 `team:dev` 单独拥有 `@team_admin`。
+- **`user:hr`**（团队管理员）：经过 `@team_admin` 进入相位 2 落于 `team:dev`，不再触发 `team:dev` 出向的 `@domain_developer`，也绝不沿任何普通聚合边向上倒灌。
 - **`user:u2`**（单应用开发者）：仅连到 `app:atlas` → 在 `app:atlas` 可达 `app/code/*`；未连到 `domain:platform` → 无法在域下创建新应用，也不影响同域的 `app:pallas`。
 - **`user:u3`**（域管理员）：在 `domain:platform` 可达 `domain/application/create` 与 `domain/delete`；但策略未授予 `app/code`，因此在 `app/code/debug` 上 **`developer` 的权限大于 `admin`**。
 
@@ -224,7 +235,7 @@ INSERT INTO t_relationship (service_id, entity, relation, target) VALUES
 
 每个 `service_id` 独立维护一份不可变 `ServiceSnapshot`，通过 `atomic.Pointer[ServiceSnapshot]` 提供完全无锁读（绝不使用全局 `sync.RWMutex`，避免高核数下的缓存行抖动）。
 
-为避免边内存膨胀，边结构**绝不内联策略位图**，而是通过 `PolicyIdx uint32` 索引到紧凑策略表，并以 CSR（Compressed Sparse Row）连续数组存放邻接表，单条 `RelEdge` 仅占 **16 字节**：
+为避免边内存膨胀，边结构**绝不内联策略位图**，而是通过 `PolicyIdx uint32` 索引到紧凑策略表，并以 CSR（Compressed Sparse Row）连续数组存放邻接表，单条 `RelEdge` 仅占 **24 字节**（64 位对齐）：
 
 ```go
 type NodeID uint32
@@ -255,7 +266,7 @@ type ServiceSnapshot struct {
 
 type RelEdge struct {
     Peer      NodeID   // 4B
-    Kind      EdgeKind // 1B: EdgeMember（穿透组）| EdgePolicy（@policy）| EdgePropagate（* 透传）
+    Kind      EdgeKind // 1B: EdgeAggregate（相位1普通聚合边）| EdgePolicy（@policy 赋权跃迁）| EdgePropagate（相位2 * 透传）
     _         [3]byte
     PolicyIdx uint32   // 4B: Kind == EdgePolicy 时指向 Policies[PolicyIdx]
     ExpiresAt int64    // 8B: Unix 秒，0=永不过期；遍历时实时比对 now
@@ -266,22 +277,22 @@ type RelEdge struct {
 
 表不拆，但 Aegis 按单服务体量自动采用两档加载模式，彻底兼顾小服务零回源与超大服务防内存爆炸：
 
-1. **中小体量服务（默认，如总边数 < 50 万 ≈ 25 MB）**：
+1. **中小体量服务（默认，如总边数 < 50 万 ≈ 30 MB）**：
    - 按 `service_id` 懒加载并整图常驻内存（含 `user:` 边），不活跃服务可按服务级 LRU 淘汰；
    - 运行时 **100% 内存命中，对 Hermes/PG 零回源**。
 2. **超大用户量服务（百万级用户）**：
-   - **常驻内存层（骨架图）**：仅通过 `idx_relationship_skeleton` 加载 `t_policy` + 非 `user:` 起点边（`group → group`、`group → resource`、`resource → resource`），体量只跟组织/组/核心资源数走（几 MB），永远不炸；
+   - **常驻内存层（骨架图）**：仅通过 `idx_relationship_skeleton` 加载 `t_policy` + 非 `user:` 起点边（中间聚合节点间的边、聚合节点 → 资源、资源 → 资源），体量只跟稳态组织/中间层/核心资源数走（几 MB），永远不炸；
    - **按需缓存层（用户入口边）**：`user:*` 起点边按 `(service_id, user_id)` 走**分片无锁 LRU（如 S3-FIFO / 分片 map）+ `singleflight` 合并回源 + 可选 Redis 二级缓存**，未命中时走 `uk_relationship` 单次 Index-Only Scan 点查；
-   - **消除写放大**：用户进退组/个人临时授权写入时 `t_authz_change.is_skeleton = FALSE`，仅失效该 `user_id` 的缓存 key，**完全不触发骨架图重建**。
+   - **消除写放大**：用户归属变更/个人临时授权写入时 `t_authz_change.is_skeleton = FALSE`，仅失效该 `user_id` 的缓存 key，**完全不触发骨架图重建**。
 
-### 5.3 纯正向按位传递与按需查询投影
+### 5.3 纯正向两阶段按位传递与按需查询投影
 
 1. **查询期按需位投影（与全局权限总数脱钩）**：
    - 单次 `Check` 只需携带目标 `scope` 对应的 **1 bit**；`BatchCheck` 按 64 条切块只需携带 **`uint64` 查询掩码**，无需沿图搬运宽位图。
-2. **按位携带透传与天然断环**：
-   - 经过 `member` 边：传递主体身份进入目标组，触发该组向外发出的所有边；
-   - 经过 `@policy` 边：将 `Policies[edge.PolicyIdx]` 中命中的查询位并入当前节点；
-   - 经过 `*` 透传边（常驻或请求 `edges` 临时传入）：携带已得位图原样下传；
+2. **两阶段按位传递与天然断环**：
+   - **相位 1（主体聚合，仅走 `EdgeAggregate`）**：从 `actor` 出发沿任意非 `@`、非 `*` 的普通关系边做主体可达闭包，收集可达节点发出的 `EdgePolicy` 边（`*` 边不参与相位 1）；
+   - **赋权跃迁（经 `EdgePolicy` 进入相位 2）**：将 `Policies[edge.PolicyIdx]` 中命中的查询位并入目标节点；进入相位 2 后不再沿 `EdgeAggregate` 行走，也不再二次激活下游 `EdgePolicy`；
+   - **相位 2（位图下传，仅走 `EdgePropagate`）**：经 `*` 透传边（常驻或请求 `edges` 临时传入）携带已得位图原样下传；
    - 按位去重断环（纯正向，无 `deny`）：
      ```go
      newMask := incoming &^ seen[node]
@@ -305,9 +316,9 @@ type RelEdge struct {
 
 ```text
                 [Aegis 内存图引擎 (ServiceSnapshot)]           [业务侧]
-Check / Batch:  user:u1 ─▶ group:dev ─▶ domain:platform  ═══▶  app:atlas（由请求 edges 临时桥接）
-List (Scope):   user:u1 ─▶ group:dev ─▶ [domain:platform] ──▶  下推参数给业务 SQL：WHERE domain_id IN (...)
-Explain (管理): user:u1 ─▶ group:dev ─▶ domain:platform  ──▶  返回完整命中路径，指导管理端权限裁剪
+Check / Batch:  user:u1 ─▶ team:dev ─▶ domain:platform   ═══▶  app:atlas（由请求 edges 临时桥接）
+List (Scope):   user:u1 ─▶ team:dev ─▶ [domain:platform] ──▶   下推参数给业务 SQL：WHERE domain_id IN (...)
+Explain (管理): user:u1 ─▶ team:dev ─▶ domain:platform   ──▶   返回完整命中路径，指导管理端权限裁剪
 ```
 
 ### 6.1 运行时鉴权原语（Aegis，只判可达/下推，不返回链路）
@@ -413,13 +424,14 @@ Explain (管理): user:u1 ─▶ group:dev ─▶ domain:platform  ──▶  �
 - **执行**：直接运行在 Aegis **线上同一份 `ServiceSnapshot`** 上，走不剪枝、带路径记录的诊断遍历，确保 `EXPLAIN` 看到的计算过程与线上 `Check` **100% 同源**；
 - **返回**：
   - 最终判定结果（`allowed`、当前快照 `seq`、`appMask` 是否拦截）；
-  - **全部命中计算链路**（逐跳列出经过的实体边、`member` 穿透、命中的 `@policy_id` 及其覆盖的 `scope` 前缀、`*` 透传、以及命中的临时 `edges`）——便于管理员在**权限裁剪**时一眼识别是否存在多条独立可达路径，避免只删一条边仍残留权限；
+  - **全部命中计算链路**（逐跳列出经过的相位 1 聚合边及其业务边名、命中的 `@policy_id` 及其覆盖的 `scope` 前缀、相位 2 `*` 透传边、以及命中的临时 `edges`）——便于管理员在**权限裁剪**时一眼识别是否存在多条独立可达路径，避免只删一条边仍残留权限；
   - 若不可达，给出断路提示（例如存在但已过期的边、策略未覆盖目标 `scope`、或被 `appMask` 截断）。
 
 ---
 
 ## 7. 安全边界、同步与事件解耦
 
+- **建边即赋权与能力边界**：`t_relationship` 中所有非 `@`、非 `*` 的普通关系边均在相位 1 传递主体可达，因此权限图严禁混存非授权展示关系（如 `followed`、`created_by`）。此外，纯正向图模型主动舍弃单点 `deny` 挖洞、同类型嵌套资源的部分位图透传（未来若需可扩展透传掩码）以及动态 ABAC 条件表达式（归业务代码层判定）。
 - **服务隔离与防越权**：运行时鉴权接口从调用方 CT 强制提取 `service_id`，业务服务无法查询或污染其他服务的权限图；`EXPLAIN` 仅对受控管理面开放。
 - **Fail-Closed**：快照未就绪、网络异常、超时或内部错误时一律拒绝放行。
 - **TTL 实时生效**：预热查询过滤已过期边；内存遍历时再次校验 `edge.ExpiresAt > now`，确保临时授权到点立即失效，不受缓存或清理任务延迟影响。
