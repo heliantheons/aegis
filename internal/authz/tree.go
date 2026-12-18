@@ -1,0 +1,127 @@
+package authz
+
+import "strings"
+
+type scopeNode struct {
+	bit      int
+	children map[string]*scopeNode
+}
+
+// ScopeTree 按 '/' 分段的服务内 scope 前缀树。
+// 查询时沿路径汇总所有已存在祖先节点（含通配根 '*'）的 bit 构成祖先掩码。
+type ScopeTree struct {
+	root    *scopeNode
+	rootBit int
+	count   int
+}
+
+func newScopeTree() *ScopeTree {
+	return &ScopeTree{
+		root:    &scopeNode{bit: -1},
+		rootBit: -1,
+	}
+}
+
+// Mask 计算覆盖目标 scope 的所有祖先 bit 集合（零切片分配）。
+// 即使目标 scope 是未在 t_policy 中单独出现过的子路径，也能命中已登记的前缀或 '*'。
+func (t *ScopeTree) Mask(scope string) bitSet {
+	var mask bitSet
+	if t == nil || !validScope(scope) {
+		return mask
+	}
+	if t.rootBit >= 0 {
+		mask.set(t.rootBit)
+	}
+	if scope == "*" {
+		return mask
+	}
+
+	cur := t.root
+	for rest := scope; rest != ""; {
+		seg, next, hasSep := strings.Cut(rest, "/")
+		if cur.children == nil {
+			break
+		}
+		child := cur.children[seg]
+		if child == nil {
+			break
+		}
+		if child.bit >= 0 {
+			mask.set(child.bit)
+		}
+		if !hasSep {
+			break
+		}
+		cur = child
+		rest = next
+	}
+	return mask
+}
+
+// Count 返回树中已分配的唯一 scope 位数量。
+func (t *ScopeTree) Count() int {
+	if t == nil {
+		return 0
+	}
+	return t.count
+}
+
+func (t *ScopeTree) insert(scope string) int {
+	if scope == "*" {
+		if t.rootBit < 0 {
+			t.rootBit = t.count
+			t.count++
+		}
+		return t.rootBit
+	}
+
+	cur := t.root
+	for rest := scope; rest != ""; {
+		seg, next, hasSep := strings.Cut(rest, "/")
+		if cur.children == nil {
+			cur.children = make(map[string]*scopeNode, 4)
+		}
+		child := cur.children[seg]
+		if child == nil {
+			child = &scopeNode{bit: -1}
+			cur.children[seg] = child
+		}
+		cur = child
+		if !hasSep {
+			break
+		}
+		rest = next
+	}
+	if cur.bit < 0 {
+		cur.bit = t.count
+		t.count++
+	}
+	return cur.bit
+}
+
+// matchRawScope 找出 rawScopes 中能覆盖 queryScope 的最具体前缀（供 Explain 展示）。
+func matchRawScope(queryScope string, rawScopes []string) string {
+	best := ""
+	for _, s := range rawScopes {
+		if !scopeCovers(s, queryScope) {
+			continue
+		}
+		if best == "" || len(s) > len(best) {
+			best = s
+		}
+	}
+	return best
+}
+
+func scopeCovers(granted, query string) bool {
+	if granted == "*" {
+		return true
+	}
+	if granted == query {
+		return true
+	}
+	if len(granted) >= len(query) {
+		return false
+	}
+	return strings.HasPrefix(query, granted) && query[len(granted)] == '/'
+}

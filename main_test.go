@@ -56,6 +56,10 @@ func TestAuthRouteResponseTraits(t *testing.T) {
 		{http.MethodOptions, "/api/jwks", http.StatusNoContent, "*", false, false, false},
 		{http.MethodOptions, "/api/token", http.StatusNoContent, "*", false, false, false},
 		{http.MethodPost, "/api/check", http.StatusUnauthorized, "", false, true, false},
+		{http.MethodPost, "/api/authz/check", http.StatusUnauthorized, "", false, true, false},
+		{http.MethodPost, "/api/authz/batch-check", http.StatusUnauthorized, "", false, true, false},
+		{http.MethodPost, "/api/authz/scope", http.StatusUnauthorized, "", false, true, false},
+		{http.MethodPost, "/api/authz/explain", http.StatusUnauthorized, "", false, true, false},
 	} {
 		t.Run(tt.method+" "+tt.path, func(t *testing.T) {
 			recorder := httptest.NewRecorder()
