@@ -320,7 +320,7 @@ Explain (管理): user:u1 ─▶ team:dev ─▶ domain:platform   ──▶   �
 ```
 
 - `edges`（可选）：业务提供的临时桥接边数组，与 `t_relationship` 同构（支持普通边、`@<policy_id>`、`*`，可引用快照中尚不存在的业务资源如 `recipe:998877`），仅在本次请求内存中作为只读 overlay 叠加（不写库、不影响其他请求）。
-- 返回：`{ "allowed": true }`；只返回布尔结果，绝不返回链路。任何网络/超时/内部错误在 SDK 层一律 fail-closed（403）。
+- 返回：HTTP 状态码直接表达判定结果——可达返回 **`200`**（空 body），不可达返回 **`403`**（空 body，绝不返回链路；Token 无效为 `401`）。任何网络/超时/内部错误在 SDK 层一律 fail-closed（403）。
 
 #### `BatchCheck` — 按位并行分发
 
@@ -341,19 +341,17 @@ Explain (管理): user:u1 ─▶ team:dev ─▶ domain:platform   ──▶   �
 }
 ```
 
-返回：
+返回（`200` 直接返回扁平 `map[target]map[scope]bool`，不套外层包装壳）：
 
 ```json
 {
-  "results": {
-    "domain:platform": {
-      "domain/application/create": true,
-      "domain/delete": false
-    },
-    "app:atlas": {
-      "app/code/debug": true,
-      "app/code/deploy": true
-    }
+  "domain:platform": {
+    "domain/application/create": true,
+    "domain/delete": false
+  },
+  "app:atlas": {
+    "app/code/debug": true,
+    "app/code/deploy": true
   }
 }
 ```
@@ -408,13 +406,13 @@ Explain (管理): user:u1 ─▶ team:dev ─▶ domain:platform   ──▶   �
 三个前端端点：
 - `POST /api/authz/self/scopes`（**首推**：进页面一次拉回当前用户在指定目标上已去冗余的有效 `scope` 列表，前端本地按 `/` 前缀匹配）：
   - 请求：`{ "targets": ["domain:platform", "app:atlas"] }`
-  - 响应：`{ "scopes": { "domain:platform": ["domain/application/create"], "app:atlas": ["app/code"] } }`
+  - 响应：`200` 直接返回 `{ "domain:platform": ["domain/application/create"], "app:atlas": ["app/code"] }`
 - `POST /api/authz/self/batch-check`（针对明确操作清单批量自查）：
   - 请求：`{ "items": [{ "scope": "app/code/deploy", "target": "app:atlas" }] }`
-  - 响应：`{ "results": { "app:atlas": { "app/code/deploy": true } } }`
+  - 响应：`200` 直接返回 `{ "app:atlas": { "app/code/deploy": true } }`
 - `POST /api/authz/self/check`（单点兜底自查）：
   - 请求：`{ "scope": "app/code/deploy", "target": "app:atlas" }`
-  - 响应：`{ "allowed": true }`
+  - 响应：可达 `200`（空 body），不可达 `403`（空 body）
 
 > 全部 `/api/authz/*` 接口发生 4xx/5xx 时统一返回 Aegis 标准错误体 `{ "error": "...", "error_description": "..." }`（引擎未就绪返回 503，内部错误统一脱敏并记录可观测性 Span）。
 
@@ -437,10 +435,17 @@ Explain (管理): user:u1 ─▶ team:dev ─▶ domain:platform   ──▶   �
 
 - **输入**：`service_id`（可选，跨服务仅限 `hermes` 控制面）、`actor`、`scope`、`target`（可选 `edges`）；
 - **执行**：直接运行在 Aegis **线上同一份 `Graph` + `userCache`** 上，走不剪枝、带路径记录的诊断遍历，确保 `Explain` 看到的计算过程与线上 `Check` **100% 同源**；
-- **返回**：
-  - 最终判定结果（`allowed`）；
-  - **全部命中计算链路 `paths`**（逐跳列出 `entity` / `relation` / `target` / `kind`（`"link"` / `"policy"` / `"pass"`） / `overlay`，与 `t_relationship` / `edges` 字段一致；同时给出命中的 `policy_id`、`matched_scope` 及是否命中隐式 `wildcard_root`）——便于管理员在**权限裁剪**时一眼识别是否存在多条独立可达路径，避免只删一条边仍残留权限；
-  - 若不可达，给出断路提示 `reason` 与跳过的过期边数 `expired_edges`（例如无策略覆盖目标 `scope`、主体无出边、或仅存在已过期边）。
+- **返回**：`200` 直接返回全部命中路径数组 `[][]Edge`（不可达时返回 `[]`）；每跳均为与 `t_relationship` / `edges` 完全同构的 `{ entity, relation, target }`，策略（`@<policy_id>`）、透传（`*`）及通配根（如末跳指向 `service:<id>`）一目了然，不附带冗余包装字段：
+
+```json
+[
+  [
+    { "entity": "user:u1",         "relation": "members",           "target": "team:dev" },
+    { "entity": "team:dev",        "relation": "@domain_developer", "target": "domain:platform" },
+    { "entity": "domain:platform", "relation": "*",                 "target": "app:atlas" }
+  ]
+]
+```
 
 ---
 
