@@ -365,7 +365,24 @@ Explain (管理): user:u1 ─▶ team:dev ─▶ domain:platform   ──▶   �
 }
 ```
 
-返回：`{ "results": [true, false, true, true] }`（与 `items` 下标一一对应）。
+返回：
+
+```json
+{
+  "results": {
+    "domain:platform": {
+      "domain/application/create": true,
+      "domain/delete": false
+    },
+    "app:atlas": {
+      "app/code/debug": true,
+      "app/code/deploy": true
+    }
+  }
+}
+```
+
+按 `target -> scope -> bool` 映射返回，避免调用方依赖数组下标对齐（且与前后端按对象/操作查询的语义一致）。
 
 执行优化：
 1. 同 `(actor, app, edges)` 只跑一次相位 1（只查一次 `user:` 入口边）；
@@ -381,7 +398,7 @@ Explain (管理): user:u1 ─▶ team:dev ─▶ domain:platform   ──▶   �
   "actor": "user:u1",
   "app": "app:atlas",
   "scope": "domain/application/read",
-  "prefixes": ["domain:", "app:"],
+  "types": ["domain", "app"],
   "edges": []
 }
 ```
@@ -392,17 +409,41 @@ Explain (管理): user:u1 ─▶ team:dev ─▶ domain:platform   ──▶   �
 {
   "mode": "scoped",
   "targets": {
-    "domain:": ["platform", "consumer"],
-    "app:":    ["atlas"]
+    "domain": ["platform", "consumer"],
+    "app": ["atlas"]
   }
 }
 ```
 
+- `types` 传入纯资源类型名（如 `["domain", "app"]`，不带尾冒号），响应 `targets` 的 key 同样为纯资源类型名；
 - `mode = "none"`：主体无任何可达路径，业务层**直接返回空列表，不查询数据库**；
-- `mode = "all"`：主体命中 `service:<service_id>` 或任一 `<prefix>*`（如 `domain:*`），业务层零附加权限 `WHERE`；
-- `mode = "scoped"`：`aegis-go` 提供轻量 Binder，将前缀按 `OR` 语义映射到业务表字段（如 `WHERE domain_id IN (...) OR app_id IN (...)`），无缝兼容 `common/filter` 和 `pagination.CursorPaginate`。
+- `mode = "all"`：主体命中 `service:<service_id>` 或任一 `<type>:*`（如 `domain:*`），业务层零附加权限 `WHERE`；
+- `mode = "scoped"`：`aegis-go` 提供轻量 Binder，将资源类型按 `OR` 语义映射到业务表字段（如 `WHERE domain_id IN (...) OR app_id IN (...)`），无缝兼容 `common/filter` 和 `pagination.CursorPaginate`。
 
-### 6.2 管理端接口与 `Explain`（查询、配置与权限裁剪）
+### 6.2 前端直连自查接口（Aegis，UAT 认证，仅用于 UI 显隐）
+
+前端（如 Atlas / Pallas）持有用户自己的 `UAT`（`Authorization: Bearer <UAT>`），可直接调用 Aegis 的 `/api/authz/self/*` 端点完成按钮、菜单与页面元素的权限判定（跨域 CORS + `Cache-Control: no-store`）。
+
+**强安全边界**：
+- `service_id = uat.Audience()`、`actor = "user:" + uat.OpenID()`、`app = "app:" + uat.ClientID()` **全部从服务端验签后的 UAT 强制推导**；
+- 请求体**严禁接受 `actor`、`app`、`edges`**（防止客户端越权查他人权限或伪造临时桥接边）；
+- 不对浏览器暴露 `/api/authz/scope`（防全图枚举）与 `/api/authz/explain`（防权限拓扑泄露）；
+- 前端自查结果**仅用于 UI 渲染显隐**，所有写操作与敏感读操作仍由后端业务服务使用 CT 调 `/api/authz/check` 做最终强兜底。
+
+三个前端端点：
+- `POST /api/authz/self/scopes`（**首推**：进页面一次拉回当前用户在指定目标上已去冗余、已按 `app` 能力裁剪的有效 `scope` 列表，前端本地按 `/` 前缀匹配）：
+  - 请求：`{ "targets": ["domain:platform", "app:atlas"] }`
+  - 响应：`{ "scopes": { "domain:platform": ["domain/application/create"], "app:atlas": ["app/code"] } }`
+- `POST /api/authz/self/batch-check`（针对明确操作清单批量自查）：
+  - 请求：`{ "items": [{ "scope": "app/code/deploy", "target": "app:atlas" }] }`
+  - 响应：`{ "results": { "app:atlas": { "app/code/deploy": true } } }`
+- `POST /api/authz/self/check`（单点兜底自查）：
+  - 请求：`{ "scope": "app/code/deploy", "target": "app:atlas" }`
+  - 响应：`{ "allowed": true }`
+
+> 全部 `/api/authz/*` 接口发生 4xx/5xx 时统一返回 Aegis 标准错误体 `{ "error": "...", "error_description": "..." }`（引擎未就绪返回 503，内部错误统一脱敏并记录可观测性 Span）。
+
+### 6.3 管理端接口与 `Explain`（查询、配置与权限裁剪）
 
 #### Hermes 控制面：`Policy` 与 `Relation` 管理接口
 
@@ -417,13 +458,13 @@ Explain (管理): user:u1 ─▶ team:dev ─▶ domain:platform   ──▶   �
 
 #### Aegis 诊断面：`Explain`（类比 `EXPLAIN SQL`，专供管理端测试与权限裁剪）
 
-`POST /api/authz/explain`（仅限高权管理调用，绝不对普通业务鉴权暴露）
+`POST /api/authz/explain`（仅限高权管理调用，绝不对普通业务鉴权或浏览器 UAT 暴露）
 
-- **输入**：`service_id`、`actor`、`scope`、`target`（可选 `app`、`edges`）；
+- **输入**：`service_id`（可选，跨服务仅限 `hermes` 控制面）、`actor`、`scope`、`target`（可选 `app`、`edges`）；
 - **执行**：直接运行在 Aegis **线上同一份 `Graph` + `userCache`** 上，走不剪枝、带路径记录的诊断遍历，确保 `Explain` 看到的计算过程与线上 `Check` **100% 同源**；
 - **返回**：
   - 最终判定结果（`allowed`、当前快照 `seq`、`app_allowed`）；
-  - **全部命中计算链路 `paths`**（逐跳列出 `from` / `relation` / `to` / `kind` / `overlay`、命中的 `@policy_id` 及匹配到的 `scope` 前缀、以及是否命中隐式通配根）——便于管理员在**权限裁剪**时一眼识别是否存在多条独立可达路径，避免只删一条边仍残留权限；
+  - **全部命中计算链路 `paths`**（逐跳列出 `entity` / `relation` / `target` / `kind`（`"link"` / `"policy"` / `"pass"`） / `overlay`，与 `t_relationship` / `edges` 字段一致；同时给出命中的 `policy_id`、`matched_scope` 及是否命中隐式 `wildcard_root`）——便于管理员在**权限裁剪**时一眼识别是否存在多条独立可达路径，避免只删一条边仍残留权限；
   - 若不可达，给出断路提示 `reason` 与跳过的过期边数 `expired_edges`（例如被 `app` 能力上限拦截、无策略覆盖目标 `scope`、或仅存在已过期边）。
 
 ---
