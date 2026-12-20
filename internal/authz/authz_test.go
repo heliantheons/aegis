@@ -405,18 +405,18 @@ func TestCheckTwoPhaseAndBoundaries(t *testing.T) {
 			want: true,
 		},
 		{
-			name: "app capability ceiling allows covered scope",
-			req:  CheckReq{Actor: "user:root", App: "app:atlas", Scope: "app/code/debug", Target: "app:atlas"},
+			name: "non-user entity acts as normal graph actor",
+			req:  CheckReq{Actor: "app:atlas", Scope: "app/code/debug", Target: "app:atlas"},
 			want: true,
 		},
 		{
-			name: "app capability ceiling blocks uncovered scope even for root",
-			req:  CheckReq{Actor: "user:root", App: "app:atlas", Scope: "domain/delete", Target: "domain:platform"},
+			name: "non-user entity denied for uncovered scope",
+			req:  CheckReq{Actor: "app:atlas", Scope: "domain/delete", Target: "domain:platform"},
 			want: false,
 		},
 		{
-			name: "unknown caller app fails closed",
-			req:  CheckReq{Actor: "user:root", App: "app:evil", Scope: "app/code/debug", Target: "app:atlas"},
+			name: "unknown actor fails closed",
+			req:  CheckReq{Actor: "app:evil", Scope: "app/code/debug", Target: "app:atlas"},
 			want: false,
 		},
 	}
@@ -518,7 +518,6 @@ func TestBatchCheckMultiChunk(t *testing.T) {
 
 	got, err := engine.BatchCheck(ctx, "hermes", BatchReq{
 		Actor: "user:u1",
-		App:   "app:atlas",
 		Edges: []Edge{{Entity: "domain:platform", Relation: "*", Target: "recipe:dynamic"}},
 		Items: items,
 	})
@@ -597,11 +596,10 @@ func TestScope(t *testing.T) {
 		}
 	})
 
-	t.Run("none when blocked by app cap", func(t *testing.T) {
+	t.Run("none when scope uncovered", func(t *testing.T) {
 		t.Parallel()
 		resp, err := engine.Scope(ctx, "hermes", ScopeReq{
-			Actor: "user:root",
-			App:   "app:atlas",
+			Actor: "user:u2",
 			Scope: "domain/delete",
 			Types: []string{"domain"},
 		})
@@ -643,23 +641,7 @@ func TestScopesForFrontend(t *testing.T) {
 		}
 	})
 
-	t.Run("semantic intersection of root star with app capability ceiling", func(t *testing.T) {
-		t.Parallel()
-		resp, err := engine.Scopes(ctx, "hermes", ScopesReq{
-			Actor:   "user:root",
-			App:     "app:atlas",
-			Targets: []string{"domain:platform"},
-		})
-		if err != nil {
-			t.Fatalf("Scopes() err = %v", err)
-		}
-		want := []string{"app/code", "domain/application", "team/member"}
-		if !slices.Equal(resp.Scopes["domain:platform"], want) {
-			t.Fatalf("root + atlas scopes = %v, want %v", resp.Scopes["domain:platform"], want)
-		}
-	})
-
-	t.Run("root without app returns star", func(t *testing.T) {
+	t.Run("root returns star", func(t *testing.T) {
 		t.Parallel()
 		resp, err := engine.Scopes(ctx, "hermes", ScopesReq{
 			Actor:   "user:root",
@@ -697,8 +679,8 @@ func TestExplainMultiplePathsAndDiagnostics(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Explain() err = %v", err)
 		}
-		if !resp.Allowed || !resp.AppAllowed {
-			t.Fatalf("Explain() allowed=%v appAllowed=%v, want true/true", resp.Allowed, resp.AppAllowed)
+		if !resp.Allowed {
+			t.Fatalf("Explain() allowed=%v, want true", resp.Allowed)
 		}
 		if len(resp.Paths) != 2 {
 			t.Fatalf("Explain() returned %d paths, want 2: %+v", len(resp.Paths), resp.Paths)
@@ -709,6 +691,9 @@ func TestExplainMultiplePathsAndDiagnostics(t *testing.T) {
 		}
 		if !strings.Contains(string(raw), `"kind":"link"`) || !strings.Contains(string(raw), `"entity":"user:dual"`) {
 			t.Fatalf("ExplainResp JSON missing string kind or entity key: %s", raw)
+		}
+		if strings.Contains(string(raw), `"app_allowed"`) {
+			t.Fatalf("ExplainResp JSON should not contain app_allowed: %s", raw)
 		}
 	})
 
@@ -727,19 +712,18 @@ func TestExplainMultiplePathsAndDiagnostics(t *testing.T) {
 		}
 	})
 
-	t.Run("reports app cap block while preserving actor paths", func(t *testing.T) {
+	t.Run("reports wildcard root match for service root", func(t *testing.T) {
 		t.Parallel()
 		resp, err := engine.Explain(ctx, "hermes", ExplainReq{
 			Actor:  "user:root",
-			App:    "app:atlas",
 			Scope:  "domain/delete",
 			Target: "domain:platform",
 		})
 		if err != nil {
 			t.Fatalf("Explain() err = %v", err)
 		}
-		if resp.Allowed || resp.AppAllowed || len(resp.Paths) != 1 || resp.Paths[0].WildcardRoot != "service:hermes" {
-			t.Fatalf("Explain() = %+v, want blocked by app with 1 service-root path", resp)
+		if !resp.Allowed || len(resp.Paths) != 1 || resp.Paths[0].WildcardRoot != "service:hermes" {
+			t.Fatalf("Explain() = %+v, want allowed with 1 service-root path", resp)
 		}
 	})
 }
@@ -818,7 +802,6 @@ func BenchmarkCheck(b *testing.B) {
 	ctx := context.Background()
 	req := CheckReq{
 		Actor:  "user:u1",
-		App:    "app:atlas",
 		Scope:  "app/code/deploy",
 		Target: "app:atlas",
 	}
@@ -845,7 +828,6 @@ func BenchmarkCheckParallel(b *testing.B) {
 	ctx := context.Background()
 	req := CheckReq{
 		Actor:  "user:u1",
-		App:    "app:atlas",
 		Scope:  "app/code/deploy",
 		Target: "app:atlas",
 	}
@@ -882,7 +864,6 @@ func BenchmarkBatchCheck64(b *testing.B) {
 	}
 	req := BatchReq{
 		Actor: "user:u1",
-		App:   "app:atlas",
 		Items: items,
 	}
 	if _, err := engine.BatchCheck(ctx, "hermes", req); err != nil {
@@ -907,7 +888,6 @@ func BenchmarkScope(b *testing.B) {
 	ctx := context.Background()
 	req := ScopeReq{
 		Actor: "user:u1",
-		App:   "app:atlas",
 		Scope: "app/code/debug",
 		Types: []string{"domain", "app"},
 	}

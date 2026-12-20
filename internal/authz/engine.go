@@ -253,9 +253,6 @@ func (e *Engine) Check(ctx context.Context, serviceID string, req CheckReq) (boo
 	if mask.isZero() {
 		return false, nil
 	}
-	if ok, err := e.allowApp(ctx, st, snap, req.App, mask, now); err != nil || !ok {
-		return false, err
-	}
 
 	var ov overlay
 	ov.init(snap, req.Edges)
@@ -298,17 +295,6 @@ func (e *Engine) BatchCheck(ctx context.Context, serviceID string, req BatchReq)
 	}
 	now := e.now().Unix()
 
-	var appGrants []policyHit
-	if req.App != "" {
-		appGrants, err = e.collectAppGrants(ctx, st, snap, req.App, now)
-		if err != nil {
-			return nil, err
-		}
-		if len(appGrants) == 0 {
-			return resp, nil
-		}
-	}
-
 	var ov overlay
 	ov.init(snap, req.Edges)
 	var grantBuf [8]policyHit
@@ -324,7 +310,7 @@ func (e *Engine) BatchCheck(ctx context.Context, serviceID string, req BatchReq)
 	for base := 0; base < len(req.Items); base += 64 {
 		end := min(base+64, len(req.Items))
 		chunk := req.Items[base:end]
-		allowedBits := e.evalBatchChunk(snap, &ov, grants, appGrants, req.App != "", serviceRoot, chunk, now)
+		allowedBits := e.evalBatchChunk(snap, &ov, grants, serviceRoot, chunk, now)
 		for i, item := range chunk {
 			if (allowedBits & (uint64(1) << i)) != 0 {
 				resp.Results[item.Target][item.Scope] = true
@@ -349,9 +335,6 @@ func (e *Engine) Scope(ctx context.Context, serviceID string, req ScopeReq) (*Sc
 	if mask.isZero() {
 		return &ScopeResp{Mode: ModeNone}, nil
 	}
-	if ok, err := e.allowApp(ctx, st, snap, req.App, mask, now); err != nil || !ok {
-		return &ScopeResp{Mode: ModeNone}, err
-	}
 
 	var ov overlay
 	ov.init(snap, req.Edges)
@@ -366,7 +349,7 @@ func (e *Engine) Scope(ctx context.Context, serviceID string, req ScopeReq) (*Sc
 	return e.collectScope(snap, &ov, grants, mask, snap.ServiceRoot, req.Types, now), nil
 }
 
-// Scopes 查询主体在每个指定 target 上拥有的有效 scope 列表（已去冗余并按 app 能力上限裁剪）。
+// Scopes 查询主体在每个指定 target 上拥有的有效 scope 列表（已去冗余）。
 // 适用于前端进页面时一次拉回菜单与按钮权限，在本地按 '/' 前缀匹配。
 func (e *Engine) Scopes(ctx context.Context, serviceID string, req ScopesReq) (*ScopesResp, error) {
 	if err := validateScopesReq(serviceID, req); err != nil {
@@ -386,18 +369,6 @@ func (e *Engine) Scopes(ctx context.Context, serviceID string, req ScopesReq) (*
 	}
 	now := e.now().Unix()
 
-	var appScopes []string
-	if req.App != "" {
-		appGrants, err := e.collectAppGrants(ctx, st, snap, req.App, now)
-		if err != nil {
-			return nil, err
-		}
-		appScopes = collectRawScopes(snap, appGrants)
-		if len(appScopes) == 0 {
-			return resp, nil
-		}
-	}
-
 	var ov overlay
 	ov.init(snap, req.Edges)
 	var grantBuf [8]policyHit
@@ -409,7 +380,7 @@ func (e *Engine) Scopes(ctx context.Context, serviceID string, req ScopesReq) (*
 		return resp, nil
 	}
 
-	e.collectTargetScopes(snap, &ov, grants, appScopes, req.App != "", req.Targets, now, resp.Scopes)
+	e.collectTargetScopes(snap, &ov, grants, req.Targets, now, resp.Scopes)
 	return resp, nil
 }
 
@@ -704,8 +675,6 @@ type batchChunkCtx struct {
 func buildBatchChunk(
 	snap *Graph,
 	ov *overlay,
-	appGrants []policyHit,
-	hasApp bool,
 	serviceRoot string,
 	chunk []Item,
 ) *batchChunkCtx {
@@ -716,9 +685,6 @@ func buildBatchChunk(
 	for i, item := range chunk {
 		m := snap.Scopes.Mask(item.Scope)
 		if m.isZero() {
-			continue
-		}
-		if hasApp && !grantsMatchMask(snap, appGrants, m) {
 			continue
 		}
 		targets := ov.matchTargets(item.Target, serviceRoot)
@@ -739,13 +705,11 @@ func (e *Engine) evalBatchChunk(
 	snap *Graph,
 	ov *overlay,
 	grants []policyHit,
-	appGrants []policyHit,
-	hasApp bool,
 	serviceRoot string,
 	chunk []Item,
 	now int64,
 ) uint64 {
-	bc := buildBatchChunk(snap, ov, appGrants, hasApp, serviceRoot, chunk)
+	bc := buildBatchChunk(snap, ov, serviceRoot, chunk)
 	if bc.pendingBits == 0 {
 		return 0
 	}
@@ -1002,8 +966,6 @@ func (e *Engine) collectTargetScopes(
 	snap *Graph,
 	ov *overlay,
 	grants []policyHit,
-	appScopes []string,
-	hasApp bool,
 	targets []string,
 	now int64,
 	out map[string][]string,
@@ -1018,7 +980,7 @@ func (e *Engine) collectTargetScopes(
 	}
 
 	for idx, t := range uniqueTargets {
-		out[t] = finalizeTargetScopes(collected[idx], appScopes, hasApp)
+		out[t] = finalizeTargetScopes(collected[idx])
 	}
 }
 
@@ -1058,11 +1020,8 @@ func appendTargetRawScopes(snap *Graph, collected [][]string, hitIdxs []int, pId
 	}
 }
 
-func finalizeTargetScopes(raw, appScopes []string, hasApp bool) []string {
+func finalizeTargetScopes(raw []string) []string {
 	scopes := pruneRedundantScopes(raw)
-	if hasApp {
-		scopes = intersectScopes(scopes, appScopes)
-	}
 	slices.Sort(scopes)
 	if scopes == nil {
 		return []string{}
@@ -1108,80 +1067,6 @@ func (e *Engine) reachableTargetIndexes(
 	return out
 }
 
-func collectRawScopes(snap *Graph, grants []policyHit) []string {
-	var raw []string
-	for _, g := range grants {
-		raw = append(raw, snap.PolicyRawScopes[g.policyIdx]...)
-	}
-	return pruneRedundantScopes(raw)
-}
-
-func (e *Engine) allowApp(
-	ctx context.Context,
-	st *serviceState,
-	snap *Graph,
-	app string,
-	mask bitSet,
-	now int64,
-) (bool, error) {
-	if app == "" {
-		return true, nil
-	}
-	rootID, ok := snap.Nodes[snap.ServiceRoot]
-	if !ok {
-		return false, nil
-	}
-	var ov overlay
-	ov.init(snap, nil)
-	var grantBuf [4]policyHit
-	grants, err := e.walkLinks(ctx, st, snap, &ov, app, now, grantBuf[:0])
-	if err != nil {
-		return false, err
-	}
-	for _, g := range grants {
-		if g.target == rootID && snap.Policies[g.policyIdx].intersects(mask) {
-			return true, nil
-		}
-	}
-	return false, nil
-}
-
-func (e *Engine) collectAppGrants(
-	ctx context.Context,
-	st *serviceState,
-	snap *Graph,
-	app string,
-	now int64,
-) ([]policyHit, error) {
-	rootID, ok := snap.Nodes[snap.ServiceRoot]
-	if !ok {
-		return nil, nil
-	}
-	var ov overlay
-	ov.init(snap, nil)
-	var grantBuf [4]policyHit
-	allGrants, err := e.walkLinks(ctx, st, snap, &ov, app, now, grantBuf[:0])
-	if err != nil {
-		return nil, err
-	}
-	matched := make([]policyHit, 0, len(allGrants))
-	for _, g := range allGrants {
-		if g.target == rootID {
-			matched = append(matched, g)
-		}
-	}
-	return matched, nil
-}
-
-func grantsMatchMask(snap *Graph, grants []policyHit, mask bitSet) bool {
-	for _, g := range grants {
-		if snap.Policies[g.policyIdx].intersects(mask) {
-			return true
-		}
-	}
-	return false
-}
-
 func (e *Engine) borrowEpochSet(size int) *epochSet {
 	s, _ := e.epochPool.Get().(*epochSet) //nolint:errcheck // pool only stores *epochSet
 	s.reset(size)
@@ -1209,9 +1094,6 @@ func validateCheckReq(serviceID string, req CheckReq) error {
 	if !validEntity(req.Actor) {
 		return fmt.Errorf("%w: invalid actor %q", ErrInvalidInput, req.Actor)
 	}
-	if req.App != "" && !validEntity(req.App) {
-		return fmt.Errorf("%w: invalid app %q", ErrInvalidInput, req.App)
-	}
 	if !validScope(req.Scope) {
 		return fmt.Errorf("%w: invalid scope %q", ErrInvalidInput, req.Scope)
 	}
@@ -1227,9 +1109,6 @@ func validateBatchReq(serviceID string, req BatchReq) error {
 	}
 	if !validEntity(req.Actor) {
 		return fmt.Errorf("%w: invalid actor %q", ErrInvalidInput, req.Actor)
-	}
-	if req.App != "" && !validEntity(req.App) {
-		return fmt.Errorf("%w: invalid app %q", ErrInvalidInput, req.App)
 	}
 	for i, item := range req.Items {
 		if !validScope(item.Scope) {
@@ -1248,9 +1127,6 @@ func validateScopeReq(serviceID string, req ScopeReq) error {
 	}
 	if !validEntity(req.Actor) {
 		return fmt.Errorf("%w: invalid actor %q", ErrInvalidInput, req.Actor)
-	}
-	if req.App != "" && !validEntity(req.App) {
-		return fmt.Errorf("%w: invalid app %q", ErrInvalidInput, req.App)
 	}
 	if !validScope(req.Scope) {
 		return fmt.Errorf("%w: invalid scope %q", ErrInvalidInput, req.Scope)
@@ -1272,9 +1148,6 @@ func validateScopesReq(serviceID string, req ScopesReq) error {
 	}
 	if !validEntity(req.Actor) {
 		return fmt.Errorf("%w: invalid actor %q", ErrInvalidInput, req.Actor)
-	}
-	if req.App != "" && !validEntity(req.App) {
-		return fmt.Errorf("%w: invalid app %q", ErrInvalidInput, req.App)
 	}
 	for i, target := range req.Targets {
 		if !validEntity(target) {

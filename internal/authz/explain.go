@@ -42,8 +42,7 @@ func (e *Engine) Explain(ctx context.Context, serviceID string, req ExplainReq) 
 	now := e.now().Unix()
 
 	resp := &ExplainResp{
-		Seq:        snap.Seq,
-		AppAllowed: true,
+		Seq: snap.Seq,
 	}
 
 	mask := snap.Scopes.Mask(req.Scope)
@@ -51,12 +50,6 @@ func (e *Engine) Explain(ctx context.Context, serviceID string, req ExplainReq) 
 		resp.Reason = fmt.Sprintf("no policy in service %q covers scope %q", serviceID, req.Scope)
 		return resp, nil
 	}
-
-	appOK, err := e.allowApp(ctx, st, snap, req.App, mask, now)
-	if err != nil {
-		return nil, err
-	}
-	resp.AppAllowed = appOK
 
 	var ov overlay
 	ov.init(snap, req.Edges)
@@ -90,7 +83,7 @@ func (e *Engine) Explain(ctx context.Context, serviceID string, req ExplainReq) 
 
 	resp.Paths = ex.paths
 	resp.ExpiredEdges = ex.expired
-	resp.Allowed = len(ex.paths) > 0 && appOK
+	resp.Allowed = len(ex.paths) > 0
 	resp.Reason = explainReason(resp)
 	return resp, nil
 }
@@ -328,12 +321,6 @@ func (x *explainState) matchTargetName(name string) (bool, string) {
 func explainReason(resp *ExplainResp) string {
 	if resp.Allowed {
 		return ""
-	}
-	if !resp.AppAllowed {
-		if len(resp.Paths) > 0 {
-			return "actor has matching path(s), but caller app capability does not cover scope"
-		}
-		return "caller app capability does not cover scope and actor has no matching path"
 	}
 	if resp.ExpiredEdges > 0 {
 		return fmt.Sprintf("no active path matched (%d expired edge(s) skipped)", resp.ExpiredEdges)

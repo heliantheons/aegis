@@ -22,24 +22,23 @@ type AuthzCheckResponse struct {
 type AuthzExplainRequest struct {
 	ServiceID string       `json:"service_id,omitempty"`
 	Actor     string       `json:"actor"`
-	App       string       `json:"app,omitempty"`
 	Scope     string       `json:"scope"`
 	Target    string       `json:"target"`
 	Edges     []authz.Edge `json:"edges,omitempty"`
 }
 
-// SelfCheckRequest 前端 UAT 单点自查请求（严禁传 actor / app / edges）。
+// SelfCheckRequest 前端 UAT 单点自查请求（严禁传 actor / edges）。
 type SelfCheckRequest struct {
 	Scope  string `json:"scope"`
 	Target string `json:"target"`
 }
 
-// SelfBatchRequest 前端 UAT 批量自查请求（严禁传 actor / app / edges）。
+// SelfBatchRequest 前端 UAT 批量自查请求（严禁传 actor / edges）。
 type SelfBatchRequest struct {
 	Items []authz.Item `json:"items"`
 }
 
-// SelfScopesRequest 前端 UAT 目标可用 scope 列表请求（严禁传 actor / app / edges）。
+// SelfScopesRequest 前端 UAT 目标可用 scope 列表请求（严禁传 actor / edges）。
 type SelfScopesRequest struct {
 	Targets []string `json:"targets"`
 }
@@ -47,7 +46,6 @@ type SelfScopesRequest struct {
 type selfAuthzContext struct {
 	serviceID string
 	actor     string
-	app       string
 }
 
 // SetAuthzEngine 注入新一代图与位图权限引擎（nil 表示未启用，调用一律 fail-closed）。
@@ -145,7 +143,6 @@ func (h *Handler) AuthzExplain(c *gin.Context) {
 
 	resp, err := h.authzEngine.Explain(c.Request.Context(), targetServiceID, authz.ExplainReq{
 		Actor:  req.Actor,
-		App:    req.App,
 		Scope:  req.Scope,
 		Target: req.Target,
 		Edges:  req.Edges,
@@ -174,7 +171,6 @@ func (h *Handler) AuthzSelfCheck(c *gin.Context) {
 
 	allowed, err := h.authzEngine.Check(c.Request.Context(), sc.serviceID, authz.CheckReq{
 		Actor:  sc.actor,
-		App:    sc.app,
 		Scope:  req.Scope,
 		Target: req.Target,
 	})
@@ -200,7 +196,6 @@ func (h *Handler) AuthzSelfBatchCheck(c *gin.Context) {
 
 	resp, err := h.authzEngine.BatchCheck(c.Request.Context(), sc.serviceID, authz.BatchReq{
 		Actor: sc.actor,
-		App:   sc.app,
 		Items: req.Items,
 	})
 	if err != nil {
@@ -226,7 +221,6 @@ func (h *Handler) AuthzSelfScopes(c *gin.Context) {
 
 	resp, err := h.authzEngine.Scopes(c.Request.Context(), sc.serviceID, authz.ScopesReq{
 		Actor:   sc.actor,
-		App:     sc.app,
 		Targets: req.Targets,
 	})
 	if err != nil {
@@ -274,14 +268,10 @@ func (h *Handler) requireSelfAuthz(c *gin.Context) (selfAuthzContext, bool) {
 		return selfAuthzContext{}, false
 	}
 
-	sc := selfAuthzContext{
+	return selfAuthzContext{
 		serviceID: uat.Audience(),
 		actor:     "user:" + uat.OpenID(),
-	}
-	if cli := uat.ClientID(); cli != "" {
-		sc.app = "app:" + cli
-	}
-	return sc, true
+	}, true
 }
 
 func (h *Handler) writeAuthzError(c *gin.Context, op string, err error) {

@@ -136,7 +136,6 @@ type Loader interface {
 // CheckReq 单点可达性检查请求。
 type CheckReq struct {
 	Actor  string `json:"actor"`
-	App    string `json:"app,omitempty"`
 	Scope  string `json:"scope"`
 	Target string `json:"target"`
 	Edges  []Edge `json:"edges,omitempty"`
@@ -151,7 +150,6 @@ type Item struct {
 // BatchReq 批量可达性检查请求。
 type BatchReq struct {
 	Actor string `json:"actor"`
-	App   string `json:"app,omitempty"`
 	Edges []Edge `json:"edges,omitempty"`
 	Items []Item `json:"items"`
 }
@@ -177,7 +175,6 @@ const (
 // Types 传入纯资源类型名（如 ["domain", "app"]），不带尾冒号。
 type ScopeReq struct {
 	Actor string   `json:"actor"`
-	App   string   `json:"app,omitempty"`
 	Scope string   `json:"scope"`
 	Types []string `json:"types"`
 	Edges []Edge   `json:"edges,omitempty"`
@@ -192,12 +189,11 @@ type ScopeResp struct {
 // ScopesReq 查询主体在指定目标上拥有的有效 scope 列表（供前端 UI 显隐与本地前缀匹配）。
 type ScopesReq struct {
 	Actor   string   `json:"actor"`
-	App     string   `json:"app,omitempty"`
 	Targets []string `json:"targets"`
 	Edges   []Edge   `json:"edges,omitempty"`
 }
 
-// ScopesResp 返回每个目标上已去冗余且已按 app 能力裁剪的有效 scope 列表。
+// ScopesResp 返回每个目标上已去冗余的有效 scope 列表。
 type ScopesResp struct {
 	Scopes map[string][]string `json:"scopes"`
 }
@@ -205,7 +201,6 @@ type ScopesResp struct {
 // ExplainReq 管理端路径诊断请求。
 type ExplainReq struct {
 	Actor  string `json:"actor"`
-	App    string `json:"app,omitempty"`
 	Scope  string `json:"scope"`
 	Target string `json:"target"`
 	Edges  []Edge `json:"edges,omitempty"`
@@ -232,7 +227,6 @@ type ExplainPath struct {
 type ExplainResp struct {
 	Allowed      bool          `json:"allowed"`
 	Seq          uint64        `json:"seq"`
-	AppAllowed   bool          `json:"app_allowed"`
 	Paths        []ExplainPath `json:"paths,omitempty"`
 	ExpiredEdges int           `json:"expired_edges,omitempty"`
 	Reason       string        `json:"reason,omitempty"`

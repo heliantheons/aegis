@@ -113,11 +113,9 @@ func TestAuthzHTTPEndpoints(t *testing.T) {
 			"keryx": {
 				Seq: 3,
 				Policies: []authz.Policy{
-					{ID: "super", Scopes: []string{"*"}},
-					{ID: "chaos_cap", Scopes: []string{"event/publish", "event/read"}},
+					{ID: "event_writer", Scopes: []string{"event/publish", "event/read"}},
 				},
 				SkeletonEdges: []authz.Edge{
-					{Entity: "app:chaos", Relation: "@chaos_cap", Target: "service:keryx"},
 					{Entity: "domain:platform", Relation: "*", Target: "topic:authz"},
 				},
 			},
@@ -127,7 +125,7 @@ func TestAuthzHTTPEndpoints(t *testing.T) {
 				"user:u1": {{Entity: "user:u1", Relation: "members", Target: "team:ops"}},
 			},
 			"keryx": {
-				"user:u1": {{Entity: "user:u1", Relation: "@super", Target: "service:keryx"}},
+				"user:u1": {{Entity: "user:u1", Relation: "@event_writer", Target: "domain:platform"}},
 			},
 		},
 	}
@@ -196,6 +194,9 @@ func TestAuthzHTTPEndpoints(t *testing.T) {
 		if !strings.Contains(body, `"kind":"link"`) || !strings.Contains(body, `"entity":"user:u1"`) {
 			t.Fatalf("explain body missing string kind or entity key: %s", body)
 		}
+		if strings.Contains(body, `"app_allowed"`) {
+			t.Fatalf("explain body should not contain app_allowed: %s", body)
+		}
 
 		recCross := postJSONWithBearer(t, r, "/api/authz/explain", ct, AuthzExplainRequest{
 			ServiceID: "hermes", Actor: "user:u1", Scope: "domain/delete", Target: "domain:platform",
@@ -217,7 +218,7 @@ func TestAuthzHTTPEndpoints(t *testing.T) {
 			t.Fatalf("IssueUserAccessToken() error = %v", err)
 		}
 
-		// self/check: event/publish 在 app:chaos 能力范围内放行，event/delete 被 app:chaos 拦截
+		// self/check: user:u1 拥有 @event_writer（event/publish, event/read），不含 event/delete
 		recAllow := postJSONWithBearer(t, r, "/api/authz/self/check", uat, SelfCheckRequest{
 			Scope: "event/publish", Target: "topic:authz",
 		})
@@ -249,7 +250,7 @@ func TestAuthzHTTPEndpoints(t *testing.T) {
 			t.Fatalf("self/batch-check results = %+v", batchResp.Results)
 		}
 
-		// self/scopes: user:u1 是 @super(*)，与 app:chaos 交集后应返回 ["event/publish", "event/read"]
+		// self/scopes: 返回 user:u1 在 topic:authz 上已去冗余的有效 scope 列表
 		recScopes := postJSONWithBearer(t, r, "/api/authz/self/scopes", uat, SelfScopesRequest{
 			Targets: []string{"topic:authz"},
 		})
