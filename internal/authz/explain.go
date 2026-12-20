@@ -41,9 +41,7 @@ func (e *Engine) Explain(ctx context.Context, serviceID string, req ExplainReq) 
 	}
 	now := e.now().Unix()
 
-	resp := &ExplainResp{
-		Seq: snap.Seq,
-	}
+	resp := &ExplainResp{}
 
 	mask := snap.Scopes.Mask(req.Scope)
 	if mask.isZero() {

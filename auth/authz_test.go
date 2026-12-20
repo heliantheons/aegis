@@ -37,10 +37,6 @@ func (l *stubAuthzLoader) LoadUserEdges(_ context.Context, serviceID, entity str
 	return nil, nil
 }
 
-func (l *stubAuthzLoader) ListChanges(_ context.Context, _ string, _ uint64) ([]authz.Change, bool, error) {
-	return nil, false, nil
-}
-
 func issueTestCT(t *testing.T, clientID string, seed []byte) string {
 	t.Helper()
 	ctIssuer := issuer.NewIssuer(key.SignKeyProvider(key.SingleOf(func(_ context.Context, id string) ([]byte, error) {
@@ -101,7 +97,6 @@ func TestAuthzHTTPEndpoints(t *testing.T) {
 	loader := &stubAuthzLoader{
 		data: map[string]*authz.SnapshotData{
 			"chaos": {
-				Seq: 5,
 				Policies: []authz.Policy{
 					{ID: "tpl_editor", Scopes: []string{"template/write", "template/read"}},
 				},
@@ -111,7 +106,6 @@ func TestAuthzHTTPEndpoints(t *testing.T) {
 				},
 			},
 			"keryx": {
-				Seq: 3,
 				Policies: []authz.Policy{
 					{ID: "event_writer", Scopes: []string{"event/publish", "event/read"}},
 				},
@@ -194,8 +188,8 @@ func TestAuthzHTTPEndpoints(t *testing.T) {
 		if !strings.Contains(body, `"kind":"link"`) || !strings.Contains(body, `"entity":"user:u1"`) {
 			t.Fatalf("explain body missing string kind or entity key: %s", body)
 		}
-		if strings.Contains(body, `"app_allowed"`) {
-			t.Fatalf("explain body should not contain app_allowed: %s", body)
+		if strings.Contains(body, `"app_allowed"`) || strings.Contains(body, `"seq"`) {
+			t.Fatalf("explain body should not contain app_allowed or seq: %s", body)
 		}
 
 		recCross := postJSONWithBearer(t, r, "/api/authz/explain", ct, AuthzExplainRequest{

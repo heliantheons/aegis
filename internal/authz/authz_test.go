@@ -17,8 +17,6 @@ type memLoader struct {
 	mu          sync.RWMutex
 	services    map[string]*SnapshotData
 	userEdges   map[string]map[string][]Edge
-	changes     map[string][]Change
-	needReload  map[string]bool
 	loadCalls   atomic.Int64
 	userCalls   atomic.Int64
 	loadErr     error
@@ -27,10 +25,8 @@ type memLoader struct {
 
 func newMemLoader() *memLoader {
 	return &memLoader{
-		services:   make(map[string]*SnapshotData),
-		userEdges:  make(map[string]map[string][]Edge),
-		changes:    make(map[string][]Change),
-		needReload: make(map[string]bool),
+		services:  make(map[string]*SnapshotData),
+		userEdges: make(map[string]map[string][]Edge),
 	}
 }
 
@@ -60,21 +56,6 @@ func (l *memLoader) LoadUserEdges(_ context.Context, serviceID, entity string) (
 		return nil, nil
 	}
 	return slices.Clone(svc[entity]), nil
-}
-
-func (l *memLoader) ListChanges(_ context.Context, serviceID string, afterSeq uint64) ([]Change, bool, error) {
-	l.mu.RLock()
-	defer l.mu.RUnlock()
-	if l.needReload[serviceID] {
-		return nil, true, nil
-	}
-	var out []Change
-	for _, ch := range l.changes[serviceID] {
-		if ch.Seq > afterSeq {
-			out = append(out, ch)
-		}
-	}
-	return out, false, nil
 }
 
 func (l *memLoader) setService(serviceID string, data *SnapshotData, userEdges map[string][]Edge) {
@@ -128,7 +109,6 @@ func sampleHermesFixture() (*SnapshotData, map[string][]Edge) {
 		},
 	}
 	return &SnapshotData{
-		Seq:           10,
 		Policies:      policies,
 		SkeletonEdges: skeleton,
 	}, users
@@ -273,7 +253,7 @@ func TestBuildGraphErrors(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			_, err := BuildGraph("hermes", 1, tt.policies, tt.edges)
+			_, err := BuildGraph("hermes", tt.policies, tt.edges)
 			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("BuildGraph() err = %v, want %v", err, tt.wantErr)
 			}
@@ -448,7 +428,6 @@ func TestCheckTTLExpiryRealtime(t *testing.T) {
 
 	loader := newMemLoader()
 	loader.setService("hermes", &SnapshotData{
-		Seq:      1,
 		Policies: []Policy{{ID: "dev", Scopes: []string{"app/code"}}},
 	}, map[string][]Edge{
 		"user:temp": {
@@ -692,8 +671,8 @@ func TestExplainMultiplePathsAndDiagnostics(t *testing.T) {
 		if !strings.Contains(string(raw), `"kind":"link"`) || !strings.Contains(string(raw), `"entity":"user:dual"`) {
 			t.Fatalf("ExplainResp JSON missing string kind or entity key: %s", raw)
 		}
-		if strings.Contains(string(raw), `"app_allowed"`) {
-			t.Fatalf("ExplainResp JSON should not contain app_allowed: %s", raw)
+		if strings.Contains(string(raw), `"app_allowed"`) || strings.Contains(string(raw), `"seq"`) {
+			t.Fatalf("ExplainResp JSON should not contain app_allowed or seq: %s", raw)
 		}
 	})
 
@@ -728,7 +707,7 @@ func TestExplainMultiplePathsAndDiagnostics(t *testing.T) {
 	})
 }
 
-func TestSyncUserEvictWithoutSkeletonReloadAndRace(t *testing.T) {
+func TestApplyNoticeAndRace(t *testing.T) {
 	t.Parallel()
 
 	loader := newMemLoader()
@@ -747,19 +726,16 @@ func TestSyncUserEvictWithoutSkeletonReloadAndRace(t *testing.T) {
 		t.Fatalf("loadCalls = %d, want 1", got)
 	}
 
-	// 撤销 user:u1 成员边：IsSkeleton = false 不应重建骨架 Graph
+	// 1. 撤销 user:u1 成员边：Skeleton=false 仅失效单用户缓存，不重建骨架 Graph
 	loader.mu.Lock()
 	loader.userEdges["hermes"]["user:u1"] = nil
-	loader.changes["hermes"] = []Change{
-		{Seq: 11, ServiceID: "hermes", Kind: ChangeEdge, Op: OpDelete, IsSkeleton: false, EntityKey: "user:u1"},
-	}
 	loader.mu.Unlock()
 
-	if err := engine.Sync(ctx, "hermes"); err != nil {
-		t.Fatalf("Sync() err = %v", err)
+	if err := engine.ApplyNotice(ctx, Notice{ServiceID: "hermes", Skeleton: false, Entity: "user:u1"}); err != nil {
+		t.Fatalf("ApplyNotice(user) err = %v", err)
 	}
 	if got := loader.loadCalls.Load(); got != 1 {
-		t.Fatalf("user-only Sync triggered skeleton reload: loadCalls = %d, want 1", got)
+		t.Fatalf("user-only notice triggered skeleton reload: loadCalls = %d, want 1", got)
 	}
 
 	ok, err = engine.Check(ctx, "hermes", CheckReq{
@@ -767,6 +743,22 @@ func TestSyncUserEvictWithoutSkeletonReloadAndRace(t *testing.T) {
 	})
 	if err != nil || ok {
 		t.Fatalf("post-evict Check() = (%v, %v), want (false, nil)", ok, err)
+	}
+
+	// 2. 未加载的冷服务收到骨架通知不主动加载
+	if err := engine.ApplyNotice(ctx, Notice{ServiceID: "coldsvc", Skeleton: true}); err != nil {
+		t.Fatalf("ApplyNotice(cold) err = %v", err)
+	}
+	if got := loader.loadCalls.Load(); got != 1 {
+		t.Fatalf("cold service notice triggered load: loadCalls = %d, want 1", got)
+	}
+
+	// 3. LISTEN 重连兜底（ServiceID == ""）会清空用户缓存并重建已加载服务
+	if err := engine.ApplyNotice(ctx, Notice{Skeleton: true}); err != nil {
+		t.Fatalf("ApplyNotice(reconnect) err = %v", err)
+	}
+	if got := loader.loadCalls.Load(); got != 2 {
+		t.Fatalf("reconnect notice loadCalls = %d, want 2", got)
 	}
 
 	// 并发读写与重载竞态验证

@@ -73,26 +73,6 @@ func (k *EdgeKind) UnmarshalText(text []byte) error {
 	return nil
 }
 
-// ChangeKind 表示同步水位中的实体种类。
-type ChangeKind uint8
-
-const (
-	// ChangePolicy 策略变更。
-	ChangePolicy ChangeKind = 1
-	// ChangeEdge 关系边变更。
-	ChangeEdge ChangeKind = 2
-)
-
-// ChangeOp 表示同步水位中的操作类型。
-type ChangeOp uint8
-
-const (
-	// OpUpsert 新增或更新。
-	OpUpsert ChangeOp = 1
-	// OpDelete 删除。
-	OpDelete ChangeOp = 2
-)
-
 // Policy 表示服务内一条预制常驻 scope 策略包。
 type Policy struct {
 	ID     string   `json:"policy_id"`
@@ -107,20 +87,17 @@ type Edge struct {
 	ExpiresAt int64  `json:"expires_at,omitempty"`
 }
 
-// Change 表示 t_authz_change 中的单条增量同步记录。
-type Change struct {
-	Seq        uint64
-	ServiceID  string
-	Kind       ChangeKind
-	Op         ChangeOp
-	IsSkeleton bool
-	EntityKey  string
+// Notice 表示来自上游 PG NOTIFY 的轻量权限变更通知（不落库、无 seq）。
+// ServiceID 为空表示所有已加载服务需全量重载（如 LISTEN 断线重连兜底）。
+type Notice struct {
+	ServiceID string `json:"service_id"`
+	Skeleton  bool   `json:"skeleton"`
+	Entity    string `json:"entity,omitempty"`
 }
 
 // SnapshotData 表示加载单个服务权限图所需的初始数据。
 // 当 UserEdges 非 nil 时，引擎会在加载后将其一并预热进分片用户缓存（适用于中小服务零回源）。
 type SnapshotData struct {
-	Seq           uint64
 	Policies      []Policy
 	SkeletonEdges []Edge
 	UserEdges     map[string][]Edge
@@ -130,7 +107,6 @@ type SnapshotData struct {
 type Loader interface {
 	LoadService(ctx context.Context, serviceID string) (*SnapshotData, error)
 	LoadUserEdges(ctx context.Context, serviceID, entity string) ([]Edge, error)
-	ListChanges(ctx context.Context, serviceID string, afterSeq uint64) (changes []Change, needReload bool, err error)
 }
 
 // CheckReq 单点可达性检查请求。
@@ -226,7 +202,6 @@ type ExplainPath struct {
 // ExplainResp 管理端路径诊断响应。
 type ExplainResp struct {
 	Allowed      bool          `json:"allowed"`
-	Seq          uint64        `json:"seq"`
 	Paths        []ExplainPath `json:"paths,omitempty"`
 	ExpiredEdges int           `json:"expired_edges,omitempty"`
 	Reason       string        `json:"reason,omitempty"`

@@ -21,7 +21,6 @@ type graphEdge struct {
 type Graph struct {
 	ServiceID   string
 	ServiceRoot string
-	Seq         uint64
 
 	Nodes map[string]nodeID
 	Names []string
@@ -40,7 +39,7 @@ type Graph struct {
 
 // BuildGraph 编译单个服务的策略位图与 CSR 有向图快照。
 // 会对 t_policy 中的 @<policy_id> 引用执行环检测与存在性校验。
-func BuildGraph(serviceID string, seq uint64, policies []Policy, edges []Edge) (*Graph, error) {
+func BuildGraph(serviceID string, policies []Policy, edges []Edge) (*Graph, error) {
 	if serviceID == "" || hasWhitespace(serviceID) {
 		return nil, fmt.Errorf("%w: invalid service_id", ErrInvalidInput)
 	}
@@ -48,7 +47,6 @@ func BuildGraph(serviceID string, seq uint64, policies []Policy, edges []Edge) (
 	g := &Graph{
 		ServiceID:    serviceID,
 		ServiceRoot:  servicePrefix + serviceID,
-		Seq:          seq,
 		Scopes:       newScopeTree(),
 		Nodes:        make(map[string]nodeID, len(edges)+1),
 		PolicyByName: make(map[string]uint32, len(policies)),

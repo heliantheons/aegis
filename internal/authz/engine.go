@@ -2,6 +2,7 @@ package authz
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/bits"
 	"slices"
@@ -175,7 +176,7 @@ func (e *Engine) Reload(ctx context.Context, serviceID string) error {
 		if loadErr != nil {
 			return nil, fmt.Errorf("加载服务权限数据失败: %w", loadErr)
 		}
-		g, buildErr := BuildGraph(serviceID, data.Seq, data.Policies, data.SkeletonEdges)
+		g, buildErr := BuildGraph(serviceID, data.Policies, data.SkeletonEdges)
 		if buildErr != nil {
 			return nil, fmt.Errorf("编译服务权限图失败: %w", buildErr)
 		}
@@ -189,52 +190,58 @@ func (e *Engine) Reload(ctx context.Context, serviceID string) error {
 	return err
 }
 
-// Sync 拉取指定服务的增量变更水位并追平（骨架变更重建 Graph，user:* 边仅失效单用户缓存）。
-func (e *Engine) Sync(ctx context.Context, serviceID string) error {
-	st := e.stateFor(serviceID)
-	cur := st.graph.Load()
-	if cur == nil {
-		return e.Reload(ctx, serviceID)
-	}
-
-	changes, needReload, err := e.loader.ListChanges(ctx, serviceID, cur.Seq)
-	if err != nil {
-		return fmt.Errorf("拉取权限增量水位失败: %w", err)
-	}
-	if needReload {
-		return e.Reload(ctx, serviceID)
-	}
-	return e.ApplyChanges(ctx, serviceID, changes)
+// ReloadAll 清空用户缓存并全量重建当前已加载的全部服务（用于上游 PG LISTEN 断线重连兜底）。
+func (e *Engine) ReloadAll(ctx context.Context) error {
+	var errs []error
+	e.services.Range(func(key, val any) bool {
+		serviceID, ok := key.(string)
+		if !ok {
+			return true
+		}
+		st, ok := val.(*serviceState)
+		if !ok {
+			return true
+		}
+		st.users.clear()
+		if err := e.Reload(ctx, serviceID); err != nil {
+			errs = append(errs, err)
+		}
+		return true
+	})
+	return errors.Join(errs...)
 }
 
-// ApplyChanges 应用来自 Keryx 事件或增量流水的变更。
-// user:* 入口边变更仅 O(1) 失效单用户缓存，绝不触发骨架 Graph 重建。
-func (e *Engine) ApplyChanges(ctx context.Context, serviceID string, changes []Change) error {
-	if len(changes) == 0 {
+// EvictUser O(1) 失效单用户的入口边缓存，不重建骨架 Graph。
+func (e *Engine) EvictUser(serviceID, entity string) {
+	if entity == "" {
+		return
+	}
+	v, ok := e.services.Load(serviceID)
+	if !ok {
+		return
+	}
+	st, ok := v.(*serviceState)
+	if !ok {
+		return
+	}
+	st.users.evict(entity)
+}
+
+// ApplyNotice 处理来自上游 PG NOTIFY 的权限变更通知：
+//   - ServiceID 为空：全量重载所有已加载服务；
+//   - Skeleton=true：仅当该服务已加载时重建骨架 Graph；
+//   - Skeleton=false：O(1) 失效对应 user:* 缓存，绝不重建骨架 Graph。
+func (e *Engine) ApplyNotice(ctx context.Context, n Notice) error {
+	if n.ServiceID == "" {
+		return e.ReloadAll(ctx)
+	}
+	if _, loaded := e.services.Load(n.ServiceID); !loaded {
 		return nil
 	}
-	st := e.stateFor(serviceID)
-	cur := st.graph.Load()
-	if cur == nil {
-		return e.Reload(ctx, serviceID)
+	if n.Skeleton {
+		return e.Reload(ctx, n.ServiceID)
 	}
-
-	needSkeletonReload := false
-	for _, ch := range changes {
-		if ch.Seq != 0 && ch.Seq <= cur.Seq {
-			continue
-		}
-		if ch.IsSkeleton || ch.Kind == ChangePolicy {
-			needSkeletonReload = true
-			continue
-		}
-		if ch.EntityKey != "" {
-			st.users.evict(ch.EntityKey)
-		}
-	}
-	if needSkeletonReload {
-		return e.Reload(ctx, serviceID)
-	}
+	e.EvictUser(n.ServiceID, n.Entity)
 	return nil
 }
 
