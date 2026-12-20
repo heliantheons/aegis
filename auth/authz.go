@@ -13,11 +13,6 @@ import (
 	"github.com/heliantheons/common/logger"
 )
 
-// AuthzCheckResponse 单点可达性检查响应（运行时绝不返回链路）。
-type AuthzCheckResponse struct {
-	Allowed bool `json:"allowed"`
-}
-
 // AuthzExplainRequest 管理端路径诊断请求。
 type AuthzExplainRequest struct {
 	ServiceID string       `json:"service_id,omitempty"`
@@ -73,7 +68,11 @@ func (h *Handler) AuthzCheck(c *gin.Context) {
 		h.writeAuthzError(c, "check", err)
 		return
 	}
-	c.JSON(http.StatusOK, AuthzCheckResponse{Allowed: allowed})
+	if !allowed {
+		c.Status(http.StatusForbidden)
+		return
+	}
+	c.Status(http.StatusOK)
 }
 
 // AuthzBatchCheck POST /api/authz/batch-check
@@ -178,7 +177,11 @@ func (h *Handler) AuthzSelfCheck(c *gin.Context) {
 		h.writeAuthzError(c, "self-check", err)
 		return
 	}
-	c.JSON(http.StatusOK, AuthzCheckResponse{Allowed: allowed})
+	if !allowed {
+		c.Status(http.StatusForbidden)
+		return
+	}
+	c.Status(http.StatusOK)
 }
 
 // AuthzSelfBatchCheck POST /api/authz/self/batch-check

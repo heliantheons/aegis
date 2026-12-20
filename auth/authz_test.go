@@ -125,23 +125,23 @@ func TestAuthzHTTPEndpoints(t *testing.T) {
 	}
 	h.SetAuthzEngine(authz.NewEngine(loader))
 
-	t.Run("check allowed", func(t *testing.T) {
+	t.Run("check returns 200 on allow and 403 on deny with empty body", func(t *testing.T) {
 		rec := postJSONWithBearer(t, r, "/api/authz/check", ct, authz.CheckReq{
 			Actor: "user:u1", Scope: "template/write", Target: "tpl:welcome",
 		})
-		if rec.Code != http.StatusOK {
-			t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+		if rec.Code != http.StatusOK || rec.Body.Len() != 0 {
+			t.Fatalf("allow = (%d, %q), want (200, empty)", rec.Code, rec.Body.String())
 		}
-		var resp AuthzCheckResponse
-		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-			t.Fatalf("unmarshal: %v", err)
-		}
-		if !resp.Allowed {
-			t.Fatalf("allowed = false, want true")
+
+		recDeny := postJSONWithBearer(t, r, "/api/authz/check", ct, authz.CheckReq{
+			Actor: "user:u1", Scope: "template/delete", Target: "tpl:welcome",
+		})
+		if recDeny.Code != http.StatusForbidden || recDeny.Body.Len() != 0 {
+			t.Fatalf("deny = (%d, %q), want (403, empty)", recDeny.Code, recDeny.Body.String())
 		}
 	})
 
-	t.Run("batch-check returns target->scope->bool map", func(t *testing.T) {
+	t.Run("batch-check returns flat target->scope->bool map", func(t *testing.T) {
 		rec := postJSONWithBearer(t, r, "/api/authz/batch-check", ct, authz.BatchReq{
 			Actor: "user:u1",
 			Items: []authz.Item{
@@ -152,12 +152,12 @@ func TestAuthzHTTPEndpoints(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
 		}
-		var resp authz.BatchResp
-		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		var results map[string]map[string]bool
+		if err := json.Unmarshal(rec.Body.Bytes(), &results); err != nil {
 			t.Fatalf("unmarshal: %v", err)
 		}
-		if !resp.Results["tpl:welcome"]["template/write"] || resp.Results["tpl:welcome"]["template/delete"] {
-			t.Fatalf("results = %+v, want write=true delete=false", resp.Results)
+		if !results["tpl:welcome"]["template/write"] || results["tpl:welcome"]["template/delete"] {
+			t.Fatalf("results = %+v, want write=true delete=false", results)
 		}
 	})
 
@@ -177,19 +177,26 @@ func TestAuthzHTTPEndpoints(t *testing.T) {
 		}
 	})
 
-	t.Run("explain returns string kind and entity/target hops, blocks cross-service", func(t *testing.T) {
+	t.Run("explain returns flat [][]Edge paths and blocks cross-service", func(t *testing.T) {
 		rec := postJSONWithBearer(t, r, "/api/authz/explain", ct, AuthzExplainRequest{
 			Actor: "user:u1", Scope: "template/write", Target: "tpl:welcome",
 		})
 		if rec.Code != http.StatusOK {
 			t.Fatalf("explain own status = %d, body = %s", rec.Code, rec.Body.String())
 		}
-		body := rec.Body.String()
-		if !strings.Contains(body, `"kind":"link"`) || !strings.Contains(body, `"entity":"user:u1"`) {
-			t.Fatalf("explain body missing string kind or entity key: %s", body)
+		var paths [][]authz.Edge
+		if err := json.Unmarshal(rec.Body.Bytes(), &paths); err != nil {
+			t.Fatalf("unmarshal explain paths: %v (body=%s)", err, rec.Body.String())
 		}
-		if strings.Contains(body, `"app_allowed"`) || strings.Contains(body, `"seq"`) {
-			t.Fatalf("explain body should not contain app_allowed or seq: %s", body)
+		if len(paths) != 1 || len(paths[0]) != 3 || paths[0][0].Entity != "user:u1" || paths[0][1].Relation != "@tpl_editor" {
+			t.Fatalf("explain paths = %+v", paths)
+		}
+
+		recNone := postJSONWithBearer(t, r, "/api/authz/explain", ct, AuthzExplainRequest{
+			Actor: "user:u1", Scope: "template/delete", Target: "tpl:welcome",
+		})
+		if recNone.Code != http.StatusOK || strings.TrimSpace(recNone.Body.String()) != "[]" {
+			t.Fatalf("explain unreachable = (%d, %q), want (200, [])", recNone.Code, recNone.Body.String())
 		}
 
 		recCross := postJSONWithBearer(t, r, "/api/authz/explain", ct, AuthzExplainRequest{
@@ -212,18 +219,18 @@ func TestAuthzHTTPEndpoints(t *testing.T) {
 			t.Fatalf("IssueUserAccessToken() error = %v", err)
 		}
 
-		// self/check: user:u1 拥有 @event_writer（event/publish, event/read），不含 event/delete
+		// self/check: 有权限 200 空体，无权限 403 空体
 		recAllow := postJSONWithBearer(t, r, "/api/authz/self/check", uat, SelfCheckRequest{
 			Scope: "event/publish", Target: "topic:authz",
 		})
-		if recAllow.Code != http.StatusOK || !strings.Contains(recAllow.Body.String(), `"allowed":true`) {
-			t.Fatalf("self/check allow = %d %s", recAllow.Code, recAllow.Body.String())
+		if recAllow.Code != http.StatusOK || recAllow.Body.Len() != 0 {
+			t.Fatalf("self/check allow = (%d, %q), want (200, empty)", recAllow.Code, recAllow.Body.String())
 		}
 		recDeny := postJSONWithBearer(t, r, "/api/authz/self/check", uat, SelfCheckRequest{
 			Scope: "event/delete", Target: "topic:authz",
 		})
-		if recDeny.Code != http.StatusOK || !strings.Contains(recDeny.Body.String(), `"allowed":false`) {
-			t.Fatalf("self/check deny = %d %s", recDeny.Code, recDeny.Body.String())
+		if recDeny.Code != http.StatusForbidden || recDeny.Body.Len() != 0 {
+			t.Fatalf("self/check deny = (%d, %q), want (403, empty)", recDeny.Code, recDeny.Body.String())
 		}
 
 		// self/batch-check
@@ -236,27 +243,27 @@ func TestAuthzHTTPEndpoints(t *testing.T) {
 		if recBatch.Code != http.StatusOK {
 			t.Fatalf("self/batch-check status = %d body = %s", recBatch.Code, recBatch.Body.String())
 		}
-		var batchResp authz.BatchResp
-		if err := json.Unmarshal(recBatch.Body.Bytes(), &batchResp); err != nil {
+		var batchResults map[string]map[string]bool
+		if err := json.Unmarshal(recBatch.Body.Bytes(), &batchResults); err != nil {
 			t.Fatalf("unmarshal batch: %v", err)
 		}
-		if !batchResp.Results["topic:authz"]["event/publish"] || batchResp.Results["topic:authz"]["event/delete"] {
-			t.Fatalf("self/batch-check results = %+v", batchResp.Results)
+		if !batchResults["topic:authz"]["event/publish"] || batchResults["topic:authz"]["event/delete"] {
+			t.Fatalf("self/batch-check results = %+v", batchResults)
 		}
 
-		// self/scopes: 返回 user:u1 在 topic:authz 上已去冗余的有效 scope 列表
+		// self/scopes: 直接返回 map[target][]scope
 		recScopes := postJSONWithBearer(t, r, "/api/authz/self/scopes", uat, SelfScopesRequest{
 			Targets: []string{"topic:authz"},
 		})
 		if recScopes.Code != http.StatusOK {
 			t.Fatalf("self/scopes status = %d body = %s", recScopes.Code, recScopes.Body.String())
 		}
-		var scopesResp authz.ScopesResp
-		if err := json.Unmarshal(recScopes.Body.Bytes(), &scopesResp); err != nil {
+		var scopes map[string][]string
+		if err := json.Unmarshal(recScopes.Body.Bytes(), &scopes); err != nil {
 			t.Fatalf("unmarshal scopes: %v", err)
 		}
-		if !slices.Equal(scopesResp.Scopes["topic:authz"], []string{"event/publish", "event/read"}) {
-			t.Fatalf("self/scopes = %+v", scopesResp.Scopes)
+		if !slices.Equal(scopes["topic:authz"], []string{"event/publish", "event/read"}) {
+			t.Fatalf("self/scopes = %+v", scopes)
 		}
 
 		// 传 CT 调 self 端点必须 401 拒绝（仅接受 UAT）

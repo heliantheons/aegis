@@ -29,7 +29,6 @@ type Graph struct {
 
 	Policies        []bitSet
 	PolicyByName    map[string]uint32
-	PolicyNames     []string
 	PolicyRawScopes [][]string
 
 	OutOffsets []uint32
@@ -82,7 +81,6 @@ func (g *Graph) compilePolicies(policies []Policy) error {
 
 	byName := make(map[string]int, len(policies))
 	g.Policies = make([]bitSet, len(policies))
-	g.PolicyNames = make([]string, len(policies))
 	g.PolicyRawScopes = make([][]string, len(policies))
 
 	for i, p := range policies {
@@ -94,7 +92,6 @@ func (g *Graph) compilePolicies(policies []Policy) error {
 		}
 		byName[p.ID] = i
 		g.PolicyByName[p.ID] = uint32(i)
-		g.PolicyNames[i] = p.ID
 	}
 
 	// 三色 DFS：0=未访问, 1=访问中（栈内）, 2=已完成

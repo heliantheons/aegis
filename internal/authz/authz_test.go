@@ -505,8 +505,8 @@ func TestBatchCheckMultiChunk(t *testing.T) {
 	}
 	for target, scopes := range want {
 		for scope, w := range scopes {
-			if got.Results[target][scope] != w {
-				t.Fatalf("Results[%q][%q] = %v, want %v", target, scope, got.Results[target][scope], w)
+			if got[target][scope] != w {
+				t.Fatalf("got[%q][%q] = %v, want %v", target, scope, got[target][scope], w)
 			}
 		}
 	}
@@ -602,35 +602,35 @@ func TestScopesForFrontend(t *testing.T) {
 
 	t.Run("returns minimal granted scopes per target", func(t *testing.T) {
 		t.Parallel()
-		resp, err := engine.Scopes(ctx, "hermes", ScopesReq{
+		scopes, err := engine.Scopes(ctx, "hermes", ScopesReq{
 			Actor:   "user:u1",
 			Targets: []string{"domain:platform", "app:atlas", "app:other"},
 		})
 		if err != nil {
 			t.Fatalf("Scopes() err = %v", err)
 		}
-		if !slices.Equal(resp.Scopes["domain:platform"], []string{"app/code", "domain/application/create"}) {
-			t.Fatalf("domain:platform scopes = %v", resp.Scopes["domain:platform"])
+		if !slices.Equal(scopes["domain:platform"], []string{"app/code", "domain/application/create"}) {
+			t.Fatalf("domain:platform scopes = %v", scopes["domain:platform"])
 		}
-		if !slices.Equal(resp.Scopes["app:atlas"], []string{"app/code", "domain/application/create"}) {
-			t.Fatalf("app:atlas scopes = %v", resp.Scopes["app:atlas"])
+		if !slices.Equal(scopes["app:atlas"], []string{"app/code", "domain/application/create"}) {
+			t.Fatalf("app:atlas scopes = %v", scopes["app:atlas"])
 		}
-		if len(resp.Scopes["app:other"]) != 0 {
-			t.Fatalf("app:other scopes = %v, want empty", resp.Scopes["app:other"])
+		if len(scopes["app:other"]) != 0 {
+			t.Fatalf("app:other scopes = %v, want empty", scopes["app:other"])
 		}
 	})
 
 	t.Run("root returns star", func(t *testing.T) {
 		t.Parallel()
-		resp, err := engine.Scopes(ctx, "hermes", ScopesReq{
+		scopes, err := engine.Scopes(ctx, "hermes", ScopesReq{
 			Actor:   "user:root",
 			Targets: []string{"domain:any"},
 		})
 		if err != nil {
 			t.Fatalf("Scopes() err = %v", err)
 		}
-		if !slices.Equal(resp.Scopes["domain:any"], []string{"*"}) {
-			t.Fatalf("root scopes = %v, want [*]", resp.Scopes["domain:any"])
+		if !slices.Equal(scopes["domain:any"], []string{"*"}) {
+			t.Fatalf("root scopes = %v, want [*]", scopes["domain:any"])
 		}
 	})
 }
@@ -648,9 +648,9 @@ func TestExplainMultiplePathsAndDiagnostics(t *testing.T) {
 	engine := NewEngine(loader, WithNowFunc(func() time.Time { return now }))
 	ctx := context.Background()
 
-	t.Run("returns all independent paths for pruning", func(t *testing.T) {
+	t.Run("returns all independent paths as raw Edge slices", func(t *testing.T) {
 		t.Parallel()
-		resp, err := engine.Explain(ctx, "hermes", ExplainReq{
+		paths, err := engine.Explain(ctx, "hermes", ExplainReq{
 			Actor:  "user:dual",
 			Scope:  "domain/application/create",
 			Target: "domain:platform",
@@ -658,27 +658,21 @@ func TestExplainMultiplePathsAndDiagnostics(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Explain() err = %v", err)
 		}
-		if !resp.Allowed {
-			t.Fatalf("Explain() allowed=%v, want true", resp.Allowed)
+		if len(paths) != 2 {
+			t.Fatalf("Explain() returned %d paths, want 2: %+v", len(paths), paths)
 		}
-		if len(resp.Paths) != 2 {
-			t.Fatalf("Explain() returned %d paths, want 2: %+v", len(resp.Paths), resp.Paths)
-		}
-		raw, err := json.Marshal(resp)
+		raw, err := json.Marshal(paths)
 		if err != nil {
-			t.Fatalf("json.Marshal(ExplainResp) err = %v", err)
+			t.Fatalf("json.Marshal(paths) err = %v", err)
 		}
-		if !strings.Contains(string(raw), `"kind":"link"`) || !strings.Contains(string(raw), `"entity":"user:dual"`) {
-			t.Fatalf("ExplainResp JSON missing string kind or entity key: %s", raw)
-		}
-		if strings.Contains(string(raw), `"app_allowed"`) || strings.Contains(string(raw), `"seq"`) {
-			t.Fatalf("ExplainResp JSON should not contain app_allowed or seq: %s", raw)
+		if !strings.Contains(string(raw), `"entity":"user:dual"`) || !strings.Contains(string(raw), `"@domain_developer"`) {
+			t.Fatalf("Explain JSON unexpected: %s", raw)
 		}
 	})
 
-	t.Run("reports expired edges on deny", func(t *testing.T) {
+	t.Run("returns empty array when only expired edges exist", func(t *testing.T) {
 		t.Parallel()
-		resp, err := engine.Explain(ctx, "hermes", ExplainReq{
+		paths, err := engine.Explain(ctx, "hermes", ExplainReq{
 			Actor:  "user:expired",
 			Scope:  "domain/delete",
 			Target: "domain:platform",
@@ -686,14 +680,21 @@ func TestExplainMultiplePathsAndDiagnostics(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Explain() err = %v", err)
 		}
-		if resp.Allowed || resp.ExpiredEdges != 1 {
-			t.Fatalf("Explain() allowed=%v expired=%d, want false/1", resp.Allowed, resp.ExpiredEdges)
+		if len(paths) != 0 {
+			t.Fatalf("Explain() = %+v, want empty", paths)
+		}
+		raw, err := json.Marshal(paths)
+		if err != nil {
+			t.Fatalf("json.Marshal(empty paths) err = %v", err)
+		}
+		if string(raw) != "[]" {
+			t.Fatalf("empty Explain JSON = %s, want []", raw)
 		}
 	})
 
-	t.Run("reports wildcard root match for service root", func(t *testing.T) {
+	t.Run("service root path ends at service:hermes", func(t *testing.T) {
 		t.Parallel()
-		resp, err := engine.Explain(ctx, "hermes", ExplainReq{
+		paths, err := engine.Explain(ctx, "hermes", ExplainReq{
 			Actor:  "user:root",
 			Scope:  "domain/delete",
 			Target: "domain:platform",
@@ -701,8 +702,8 @@ func TestExplainMultiplePathsAndDiagnostics(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Explain() err = %v", err)
 		}
-		if !resp.Allowed || len(resp.Paths) != 1 || resp.Paths[0].WildcardRoot != "service:hermes" {
-			t.Fatalf("Explain() = %+v, want allowed with 1 service-root path", resp)
+		if len(paths) != 1 || len(paths[0]) != 1 || paths[0][0].Target != "service:hermes" {
+			t.Fatalf("Explain() = %+v, want 1 path ending at service:hermes", paths)
 		}
 	})
 }

@@ -4,7 +4,6 @@ package authz
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 )
 
@@ -51,26 +50,6 @@ func (k EdgeKind) String() string {
 	default:
 		return "unknown"
 	}
-}
-
-// MarshalText 将边类型序列化为可读字符串（link / policy / pass）。
-func (k EdgeKind) MarshalText() ([]byte, error) {
-	return []byte(k.String()), nil
-}
-
-// UnmarshalText 从字符串反序列化边类型。
-func (k *EdgeKind) UnmarshalText(text []byte) error {
-	switch string(text) {
-	case "link":
-		*k = EdgeLink
-	case "policy":
-		*k = EdgePolicy
-	case "pass":
-		*k = EdgePass
-	default:
-		return fmt.Errorf("%w: unknown edge kind %q", ErrInvalidInput, string(text))
-	}
-	return nil
 }
 
 // Policy 表示服务内一条预制常驻 scope 策略包。
@@ -130,11 +109,6 @@ type BatchReq struct {
 	Items []Item `json:"items"`
 }
 
-// BatchResp 批量可达性检查响应（按 target -> scope -> bool 组织，避免位置下标错位）。
-type BatchResp struct {
-	Results map[string]map[string]bool `json:"results"`
-}
-
 // ScopeMode 表示列表下推模式。
 type ScopeMode string
 
@@ -169,42 +143,12 @@ type ScopesReq struct {
 	Edges   []Edge   `json:"edges,omitempty"`
 }
 
-// ScopesResp 返回每个目标上已去冗余的有效 scope 列表。
-type ScopesResp struct {
-	Scopes map[string][]string `json:"scopes"`
-}
-
 // ExplainReq 管理端路径诊断请求。
 type ExplainReq struct {
 	Actor  string `json:"actor"`
 	Scope  string `json:"scope"`
 	Target string `json:"target"`
 	Edges  []Edge `json:"edges,omitempty"`
-}
-
-// PathHop 表示诊断链路中的单跳边（字段名与 t_relationship / edges 保持一致）。
-type PathHop struct {
-	Entity   string   `json:"entity"`
-	Relation string   `json:"relation"`
-	Target   string   `json:"target"`
-	Kind     EdgeKind `json:"kind"`
-	Overlay  bool     `json:"overlay,omitempty"`
-}
-
-// ExplainPath 表示一条完整的命中计算链路。
-type ExplainPath struct {
-	PolicyID     string    `json:"policy_id"`
-	MatchedScope string    `json:"matched_scope"`
-	WildcardRoot string    `json:"wildcard_root,omitempty"`
-	Hops         []PathHop `json:"hops"`
-}
-
-// ExplainResp 管理端路径诊断响应。
-type ExplainResp struct {
-	Allowed      bool          `json:"allowed"`
-	Paths        []ExplainPath `json:"paths,omitempty"`
-	ExpiredEdges int           `json:"expired_edges,omitempty"`
-	Reason       string        `json:"reason,omitempty"`
 }
 
 // classifyRelation 解析边类型；对于 @<policy_id> 返回策略 ID。

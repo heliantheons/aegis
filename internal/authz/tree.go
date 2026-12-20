@@ -99,20 +99,6 @@ func (t *ScopeTree) insert(scope string) int {
 	return cur.bit
 }
 
-// matchRawScope 找出 rawScopes 中能覆盖 queryScope 的最具体前缀（供 Explain 展示）。
-func matchRawScope(queryScope string, rawScopes []string) string {
-	best := ""
-	for _, s := range rawScopes {
-		if !scopeCovers(s, queryScope) {
-			continue
-		}
-		if best == "" || len(s) > len(best) {
-			best = s
-		}
-	}
-	return best
-}
-
 func scopeCovers(granted, query string) bool {
 	if granted == "*" {
 		return true

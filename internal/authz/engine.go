@@ -280,20 +280,20 @@ func (e *Engine) Check(ctx context.Context, serviceID string, req CheckReq) (boo
 }
 
 // BatchCheck 执行 64 位分块并行分发判定：相位 1 只跑一次，相位 2 仅携带 uint64 短路传播。
-// 返回按 target -> scope -> bool 组织的映射，避免调用方依赖下标对齐。
-func (e *Engine) BatchCheck(ctx context.Context, serviceID string, req BatchReq) (*BatchResp, error) {
+// 直接返回 target -> scope -> bool 映射，避免调用方依赖下标对齐或多余包装壳。
+func (e *Engine) BatchCheck(ctx context.Context, serviceID string, req BatchReq) (map[string]map[string]bool, error) {
 	if err := validateBatchReq(serviceID, req); err != nil {
 		return nil, err
 	}
-	resp := &BatchResp{Results: make(map[string]map[string]bool, len(req.Items))}
+	results := make(map[string]map[string]bool, len(req.Items))
 	for _, item := range req.Items {
-		if resp.Results[item.Target] == nil {
-			resp.Results[item.Target] = make(map[string]bool)
+		if results[item.Target] == nil {
+			results[item.Target] = make(map[string]bool)
 		}
-		resp.Results[item.Target][item.Scope] = false
+		results[item.Target][item.Scope] = false
 	}
 	if len(req.Items) == 0 {
-		return resp, nil
+		return results, nil
 	}
 
 	st, snap, err := e.getGraph(ctx, serviceID)
@@ -310,7 +310,7 @@ func (e *Engine) BatchCheck(ctx context.Context, serviceID string, req BatchReq)
 		return nil, err
 	}
 	if len(grants) == 0 {
-		return resp, nil
+		return results, nil
 	}
 
 	serviceRoot := snap.ServiceRoot
@@ -320,11 +320,11 @@ func (e *Engine) BatchCheck(ctx context.Context, serviceID string, req BatchReq)
 		allowedBits := e.evalBatchChunk(snap, &ov, grants, serviceRoot, chunk, now)
 		for i, item := range chunk {
 			if (allowedBits & (uint64(1) << i)) != 0 {
-				resp.Results[item.Target][item.Scope] = true
+				results[item.Target][item.Scope] = true
 			}
 		}
 	}
-	return resp, nil
+	return results, nil
 }
 
 // Scope 执行 List 下推边界查询，返回 none / all / scoped（Targets 按纯资源类型名分组，无尾冒号）。
@@ -358,16 +358,16 @@ func (e *Engine) Scope(ctx context.Context, serviceID string, req ScopeReq) (*Sc
 
 // Scopes 查询主体在每个指定 target 上拥有的有效 scope 列表（已去冗余）。
 // 适用于前端进页面时一次拉回菜单与按钮权限，在本地按 '/' 前缀匹配。
-func (e *Engine) Scopes(ctx context.Context, serviceID string, req ScopesReq) (*ScopesResp, error) {
+func (e *Engine) Scopes(ctx context.Context, serviceID string, req ScopesReq) (map[string][]string, error) {
 	if err := validateScopesReq(serviceID, req); err != nil {
 		return nil, err
 	}
-	resp := &ScopesResp{Scopes: make(map[string][]string, len(req.Targets))}
+	scopes := make(map[string][]string, len(req.Targets))
 	for _, t := range req.Targets {
-		resp.Scopes[t] = []string{}
+		scopes[t] = []string{}
 	}
 	if len(req.Targets) == 0 {
-		return resp, nil
+		return scopes, nil
 	}
 
 	st, snap, err := e.getGraph(ctx, serviceID)
@@ -384,11 +384,11 @@ func (e *Engine) Scopes(ctx context.Context, serviceID string, req ScopesReq) (*
 		return nil, err
 	}
 	if len(grants) == 0 {
-		return resp, nil
+		return scopes, nil
 	}
 
-	e.collectTargetScopes(snap, &ov, grants, req.Targets, now, resp.Scopes)
-	return resp, nil
+	e.collectTargetScopes(snap, &ov, grants, req.Targets, now, scopes)
+	return scopes, nil
 }
 
 func (e *Engine) stateFor(serviceID string) *serviceState {
