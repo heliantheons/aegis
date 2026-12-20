@@ -118,31 +118,15 @@ func (g *Graph) resolvePolicy(idx int, policies []Policy, byName map[string]int,
 
 	for _, entry := range policies[idx].Scopes {
 		if strings.HasPrefix(entry, "@") {
-			refID := entry[1:]
-			refIdx, ok := byName[refID]
-			if !ok {
-				return fmt.Errorf("%w: policy %q references missing %q", ErrUnknownPolicy, policies[idx].ID, entry)
-			}
-			if state[refIdx] == 1 {
-				return fmt.Errorf("%w: %s -> %s", ErrPolicyCycle, policies[idx].ID, refID)
-			}
-			if state[refIdx] == 0 {
-				if err := g.resolvePolicy(refIdx, policies, byName, state); err != nil {
-					return err
-				}
-			}
-			bits.or(g.Policies[refIdx])
-			for _, rs := range g.PolicyRawScopes[refIdx] {
-				rawSet[rs] = struct{}{}
+			if err := g.mergePolicyRef(policies[idx].ID, entry[1:], policies, byName, state, &bits, rawSet); err != nil {
+				return err
 			}
 			continue
 		}
-
 		if !validScope(entry) {
 			return fmt.Errorf("%w: invalid scope %q in policy %q", ErrInvalidInput, entry, policies[idx].ID)
 		}
-		bitIdx := g.Scopes.insert(entry)
-		bits.set(bitIdx)
+		bits.set(g.Scopes.insert(entry))
 		rawSet[entry] = struct{}{}
 	}
 
@@ -155,6 +139,33 @@ func (g *Graph) resolvePolicy(idx int, policies []Policy, byName map[string]int,
 	g.Policies[idx] = bits
 	g.PolicyRawScopes[idx] = rawList
 	state[idx] = 2
+	return nil
+}
+
+func (g *Graph) mergePolicyRef(
+	parentID, refID string,
+	policies []Policy,
+	byName map[string]int,
+	state []uint8,
+	bits *bitSet,
+	rawSet map[string]struct{},
+) error {
+	refIdx, ok := byName[refID]
+	if !ok {
+		return fmt.Errorf("%w: policy %q references missing @%s", ErrUnknownPolicy, parentID, refID)
+	}
+	if state[refIdx] == 1 {
+		return fmt.Errorf("%w: %s -> %s", ErrPolicyCycle, parentID, refID)
+	}
+	if state[refIdx] == 0 {
+		if err := g.resolvePolicy(refIdx, policies, byName, state); err != nil {
+			return err
+		}
+	}
+	bits.or(g.Policies[refIdx])
+	for _, rs := range g.PolicyRawScopes[refIdx] {
+		rawSet[rs] = struct{}{}
+	}
 	return nil
 }
 

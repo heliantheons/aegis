@@ -4,6 +4,7 @@ package authz
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 )
 
@@ -50,6 +51,26 @@ func (k EdgeKind) String() string {
 	default:
 		return "unknown"
 	}
+}
+
+// MarshalText 将边类型序列化为可读字符串（link / policy / pass）。
+func (k EdgeKind) MarshalText() ([]byte, error) {
+	return []byte(k.String()), nil
+}
+
+// UnmarshalText 从字符串反序列化边类型。
+func (k *EdgeKind) UnmarshalText(text []byte) error {
+	switch string(text) {
+	case "link":
+		*k = EdgeLink
+	case "policy":
+		*k = EdgePolicy
+	case "pass":
+		*k = EdgePass
+	default:
+		return fmt.Errorf("%w: unknown edge kind %q", ErrInvalidInput, string(text))
+	}
+	return nil
 }
 
 // ChangeKind 表示同步水位中的实体种类。
@@ -135,6 +156,11 @@ type BatchReq struct {
 	Items []Item `json:"items"`
 }
 
+// BatchResp 批量可达性检查响应（按 target -> scope -> bool 组织，避免位置下标错位）。
+type BatchResp struct {
+	Results map[string]map[string]bool `json:"results"`
+}
+
 // ScopeMode 表示列表下推模式。
 type ScopeMode string
 
@@ -143,23 +169,37 @@ const (
 	ModeNone ScopeMode = "none"
 	// ModeAll 命中通配根，业务层无需附加权限 WHERE。
 	ModeAll ScopeMode = "all"
-	// ModeScoped 按前缀边界集合下推 SQL WHERE。
+	// ModeScoped 按实体类型边界集合下推 SQL WHERE。
 	ModeScoped ScopeMode = "scoped"
 )
 
 // ScopeReq 列表下推边界查询请求。
+// Types 传入纯资源类型名（如 ["domain", "app"]），不带尾冒号。
 type ScopeReq struct {
-	Actor    string   `json:"actor"`
-	App      string   `json:"app,omitempty"`
-	Scope    string   `json:"scope"`
-	Prefixes []string `json:"prefixes"`
-	Edges    []Edge   `json:"edges,omitempty"`
+	Actor string   `json:"actor"`
+	App   string   `json:"app,omitempty"`
+	Scope string   `json:"scope"`
+	Types []string `json:"types"`
+	Edges []Edge   `json:"edges,omitempty"`
 }
 
-// ScopeResp 列表下推边界响应。
+// ScopeResp 列表下推边界响应（Targets 按纯资源类型名分组，如 {"domain": ["platform"], "app": ["atlas"]}）。
 type ScopeResp struct {
 	Mode    ScopeMode           `json:"mode"`
 	Targets map[string][]string `json:"targets,omitempty"`
+}
+
+// ScopesReq 查询主体在指定目标上拥有的有效 scope 列表（供前端 UI 显隐与本地前缀匹配）。
+type ScopesReq struct {
+	Actor   string   `json:"actor"`
+	App     string   `json:"app,omitempty"`
+	Targets []string `json:"targets"`
+	Edges   []Edge   `json:"edges,omitempty"`
+}
+
+// ScopesResp 返回每个目标上已去冗余且已按 app 能力裁剪的有效 scope 列表。
+type ScopesResp struct {
+	Scopes map[string][]string `json:"scopes"`
 }
 
 // ExplainReq 管理端路径诊断请求。
@@ -171,11 +211,11 @@ type ExplainReq struct {
 	Edges  []Edge `json:"edges,omitempty"`
 }
 
-// PathHop 表示诊断链路中的单跳边。
+// PathHop 表示诊断链路中的单跳边（字段名与 t_relationship / edges 保持一致）。
 type PathHop struct {
-	From     string   `json:"from"`
+	Entity   string   `json:"entity"`
 	Relation string   `json:"relation"`
-	To       string   `json:"to"`
+	Target   string   `json:"target"`
 	Kind     EdgeKind `json:"kind"`
 	Overlay  bool     `json:"overlay,omitempty"`
 }
@@ -222,6 +262,13 @@ func validEntity(s string) bool {
 	}
 	idx := strings.IndexByte(s, ':')
 	return idx > 0 && idx < len(s)-1
+}
+
+func validEntityType(s string) bool {
+	if s == "" || hasWhitespace(s) {
+		return false
+	}
+	return !strings.ContainsAny(s, ":*")
 }
 
 func validScope(s string) bool {

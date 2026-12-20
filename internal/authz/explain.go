@@ -111,9 +111,9 @@ func (x *explainState) dfsPhase1(ctx context.Context, cur nodeID, hops []PathHop
 			return nil
 		}
 		hop := PathHop{
-			From:     curName,
+			Entity:   curName,
 			Relation: te.label,
-			To:       x.ov.name(te.peer),
+			Target:   x.ov.name(te.peer),
 			Kind:     te.kind,
 			Overlay:  te.overlay,
 		}
@@ -174,9 +174,9 @@ func (x *explainState) dfsPhase2(
 			continue
 		}
 		hop := PathHop{
-			From:     curName,
+			Entity:   curName,
 			Relation: te.label,
-			To:       x.ov.name(te.peer),
+			Target:   x.ov.name(te.peer),
 			Kind:     EdgePass,
 			Overlay:  te.overlay,
 		}
@@ -187,64 +187,64 @@ func (x *explainState) dfsPhase2(
 }
 
 func (x *explainState) outEdgesPhase1(ctx context.Context, cur nodeID) ([]traceEdge, error) {
-	var out []traceEdge
-
-	if int(cur) < len(x.snap.Names) {
-		edges := x.snap.outSlice(cur)
-		labels := x.snap.outLabels(cur)
-		for i, edge := range edges {
-			if edge.Kind == EdgePass {
-				continue
-			}
-			if edge.ExpiresAt != 0 && x.now >= edge.ExpiresAt {
-				x.expired++
-				continue
-			}
-			out = append(out, traceEdge{
-				peer:      edge.Peer,
-				kind:      edge.Kind,
-				policyIdx: edge.PolicyIdx,
-				label:     labels[i],
-			})
-		}
+	out := x.outSkeletonPhase1(cur, nil)
+	out, err := x.outUserPhase1(ctx, cur, out)
+	if err != nil {
+		return nil, err
 	}
+	return x.outOverlayPhase1(cur, out), nil
+}
 
-	if name := x.ov.name(cur); isUserEntity(name) {
-		uEdges, err := x.st.users.getOrLoad(ctx, x.snap.ServiceID, name, x.engine.loader)
-		if err != nil {
-			return nil, err
-		}
-		for _, ue := range uEdges {
-			if ue.Kind == EdgePass {
-				continue
-			}
-			if ue.ExpiresAt != 0 && x.now >= ue.ExpiresAt {
-				x.expired++
-				continue
-			}
-			var pIdx uint32
-			if ue.Kind == EdgePolicy {
-				idx, ok := x.snap.PolicyByName[ue.PolicyName]
-				if !ok {
-					continue
-				}
-				pIdx = idx
-			}
-			out = append(out, traceEdge{
-				peer:      x.ov.intern(ue.Target),
-				kind:      ue.Kind,
-				policyIdx: pIdx,
-				label:     ue.Relation,
-			})
-		}
+func (x *explainState) outSkeletonPhase1(cur nodeID, out []traceEdge) []traceEdge {
+	if int(cur) >= len(x.snap.Names) {
+		return out
 	}
-
-	for _, oe := range x.ov.extraOut(cur) {
-		if oe.kind == EdgePass {
+	edges := x.snap.outSlice(cur)
+	labels := x.snap.outLabels(cur)
+	for i, edge := range edges {
+		if edge.Kind == EdgePass || x.isExpired(edge.ExpiresAt) {
 			continue
 		}
-		if oe.expiresAt != 0 && x.now >= oe.expiresAt {
-			x.expired++
+		out = append(out, traceEdge{
+			peer:      edge.Peer,
+			kind:      edge.Kind,
+			policyIdx: edge.PolicyIdx,
+			label:     labels[i],
+		})
+	}
+	return out
+}
+
+func (x *explainState) outUserPhase1(ctx context.Context, cur nodeID, out []traceEdge) ([]traceEdge, error) {
+	name := x.ov.name(cur)
+	if !isUserEntity(name) {
+		return out, nil
+	}
+	uEdges, err := x.st.users.getOrLoad(ctx, x.snap.ServiceID, name, x.engine.loader)
+	if err != nil {
+		return nil, err
+	}
+	for _, ue := range uEdges {
+		if ue.Kind == EdgePass || x.isExpired(ue.ExpiresAt) {
+			continue
+		}
+		pIdx, ok := x.lookupUserPolicy(ue)
+		if !ok {
+			continue
+		}
+		out = append(out, traceEdge{
+			peer:      x.ov.intern(ue.Target),
+			kind:      ue.Kind,
+			policyIdx: pIdx,
+			label:     ue.Relation,
+		})
+	}
+	return out, nil
+}
+
+func (x *explainState) outOverlayPhase1(cur nodeID, out []traceEdge) []traceEdge {
+	for _, oe := range x.ov.extraOut(cur) {
+		if oe.kind == EdgePass || x.isExpired(oe.expiresAt) {
 			continue
 		}
 		out = append(out, traceEdge{
@@ -255,7 +255,23 @@ func (x *explainState) outEdgesPhase1(ctx context.Context, cur nodeID) ([]traceE
 			overlay:   true,
 		})
 	}
-	return out, nil
+	return out
+}
+
+func (x *explainState) lookupUserPolicy(ue cachedEdge) (uint32, bool) {
+	if ue.Kind != EdgePolicy {
+		return 0, true
+	}
+	idx, ok := x.snap.PolicyByName[ue.PolicyName]
+	return idx, ok
+}
+
+func (x *explainState) isExpired(expiresAt int64) bool {
+	if expiresAt != 0 && x.now >= expiresAt {
+		x.expired++
+		return true
+	}
+	return false
 }
 
 func (x *explainState) outEdgesPhase2(cur nodeID) []traceEdge {

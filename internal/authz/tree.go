@@ -125,3 +125,64 @@ func scopeCovers(granted, query string) bool {
 	}
 	return strings.HasPrefix(query, granted) && query[len(granted)] == '/'
 }
+
+// intersectScopes 计算两组 scope 前缀集合的精确语义交集，并裁剪被更宽祖先覆盖的冗余子项。
+func intersectScopes(userScopes, appScopes []string) []string {
+	if len(userScopes) == 0 || len(appScopes) == 0 {
+		return nil
+	}
+	merged := make([]string, 0, len(userScopes)+len(appScopes))
+	for _, u := range userScopes {
+		if coveredByAny(appScopes, u) {
+			merged = append(merged, u)
+		}
+	}
+	for _, a := range appScopes {
+		if coveredByAny(userScopes, a) {
+			merged = append(merged, a)
+		}
+	}
+	return pruneRedundantScopes(merged)
+}
+
+func coveredByAny(granted []string, query string) bool {
+	for _, g := range granted {
+		if scopeCovers(g, query) {
+			return true
+		}
+	}
+	return false
+}
+
+// pruneRedundantScopes 去除重复项及已被父前缀（或 '*'）覆盖的子路径，返回有序切片。
+func pruneRedundantScopes(scopes []string) []string {
+	if len(scopes) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(scopes))
+	unique := make([]string, 0, len(scopes))
+	for _, s := range scopes {
+		if s == "*" {
+			return []string{"*"}
+		}
+		if _, dup := seen[s]; !dup {
+			seen[s] = struct{}{}
+			unique = append(unique, s)
+		}
+	}
+
+	out := make([]string, 0, len(unique))
+	for _, s := range unique {
+		redundant := false
+		for _, other := range unique {
+			if other != s && scopeCovers(other, s) {
+				redundant = true
+				break
+			}
+		}
+		if !redundant {
+			out = append(out, s)
+		}
+	}
+	return out
+}

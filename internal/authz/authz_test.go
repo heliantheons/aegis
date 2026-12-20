@@ -2,9 +2,11 @@ package authz
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -30,13 +32,6 @@ func newMemLoader() *memLoader {
 		changes:    make(map[string][]Change),
 		needReload: make(map[string]bool),
 	}
-}
-
-func (l *memLoader) setService(serviceID string, data *SnapshotData, userEdges map[string][]Edge) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.services[serviceID] = data
-	l.userEdges[serviceID] = userEdges
 }
 
 func (l *memLoader) LoadService(_ context.Context, serviceID string) (*SnapshotData, error) {
@@ -80,6 +75,13 @@ func (l *memLoader) ListChanges(_ context.Context, serviceID string, afterSeq ui
 		}
 	}
 	return out, false, nil
+}
+
+func (l *memLoader) setService(serviceID string, data *SnapshotData, userEdges map[string][]Edge) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.services[serviceID] = data
+	l.userEdges[serviceID] = userEdges
 }
 
 func sampleHermesFixture() (*SnapshotData, map[string][]Edge) {
@@ -485,22 +487,33 @@ func TestBatchCheckMultiChunk(t *testing.T) {
 
 	// 构造 130 个检查项（跨 3 个 64 位分块）
 	items := make([]Item, 130)
-	want := make([]bool, 130)
+	want := make(map[string]map[string]bool)
 	for i := range items {
+		var item Item
+		var allowed bool
 		switch i % 4 {
 		case 0:
-			items[i] = Item{Scope: "domain/application/create", Target: "domain:platform"}
-			want[i] = true
+			item = Item{Scope: fmt.Sprintf("domain/application/create_%d", i), Target: "domain:platform"}
+			allowed = false
+			if i == 0 {
+				item.Scope = "domain/application/create"
+				allowed = true
+			}
 		case 1:
-			items[i] = Item{Scope: "domain/delete", Target: "domain:platform"}
-			want[i] = false
+			item = Item{Scope: "domain/delete", Target: "domain:platform"}
+			allowed = false
 		case 2:
-			items[i] = Item{Scope: "app/code/deploy", Target: "app:atlas"}
-			want[i] = true
+			item = Item{Scope: fmt.Sprintf("app/code/deploy_%d", i), Target: "app:atlas"}
+			allowed = true
 		case 3:
-			items[i] = Item{Scope: "app/code/debug", Target: "recipe:dynamic"}
-			want[i] = true
+			item = Item{Scope: fmt.Sprintf("app/code/debug_%d", i), Target: "recipe:dynamic"}
+			allowed = true
 		}
+		items[i] = item
+		if want[item.Target] == nil {
+			want[item.Target] = make(map[string]bool)
+		}
+		want[item.Target][item.Scope] = allowed
 	}
 
 	got, err := engine.BatchCheck(ctx, "hermes", BatchReq{
@@ -512,8 +525,12 @@ func TestBatchCheckMultiChunk(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BatchCheck() err = %v", err)
 	}
-	if !slices.Equal(got, want) {
-		t.Fatalf("BatchCheck() mismatch: got len=%d", len(got))
+	for target, scopes := range want {
+		for scope, w := range scopes {
+			if got.Results[target][scope] != w {
+				t.Fatalf("Results[%q][%q] = %v, want %v", target, scope, got.Results[target][scope], w)
+			}
+		}
 	}
 	if calls := loader.userCalls.Load(); calls != 1 {
 		t.Fatalf("BatchCheck loaded user edges %d times, want 1", calls)
@@ -529,12 +546,12 @@ func TestScope(t *testing.T) {
 	engine := NewEngine(loader)
 	ctx := context.Background()
 
-	t.Run("scoped multi-prefix with propagation", func(t *testing.T) {
+	t.Run("scoped multi-type with propagation (clean type keys)", func(t *testing.T) {
 		t.Parallel()
 		resp, err := engine.Scope(ctx, "hermes", ScopeReq{
-			Actor:    "user:u1",
-			Scope:    "app/code/debug",
-			Prefixes: []string{"domain:", "app:"},
+			Actor: "user:u1",
+			Scope: "app/code/debug",
+			Types: []string{"domain", "app"},
 		})
 		if err != nil {
 			t.Fatalf("Scope() err = %v", err)
@@ -542,20 +559,20 @@ func TestScope(t *testing.T) {
 		if resp.Mode != ModeScoped {
 			t.Fatalf("Mode = %q, want %q", resp.Mode, ModeScoped)
 		}
-		if !slices.Equal(resp.Targets["domain:"], []string{"platform"}) {
-			t.Fatalf("domain targets = %v, want [platform]", resp.Targets["domain:"])
+		if !slices.Equal(resp.Targets["domain"], []string{"platform"}) {
+			t.Fatalf("domain targets = %v, want [platform]", resp.Targets["domain"])
 		}
-		if !slices.Equal(resp.Targets["app:"], []string{"atlas"}) {
-			t.Fatalf("app targets = %v, want [atlas]", resp.Targets["app:"])
+		if !slices.Equal(resp.Targets["app"], []string{"atlas"}) {
+			t.Fatalf("app targets = %v, want [atlas]", resp.Targets["app"])
 		}
 	})
 
 	t.Run("all via service root", func(t *testing.T) {
 		t.Parallel()
 		resp, err := engine.Scope(ctx, "hermes", ScopeReq{
-			Actor:    "user:root",
-			Scope:    "domain/delete",
-			Prefixes: []string{"domain:"},
+			Actor: "user:root",
+			Scope: "domain/delete",
+			Types: []string{"domain"},
 		})
 		if err != nil {
 			t.Fatalf("Scope() err = %v", err)
@@ -568,9 +585,9 @@ func TestScope(t *testing.T) {
 	t.Run("all via type wildcard domain:*", func(t *testing.T) {
 		t.Parallel()
 		resp, err := engine.Scope(ctx, "hermes", ScopeReq{
-			Actor:    "user:typeadmin",
-			Scope:    "domain/delete",
-			Prefixes: []string{"domain:", "app:"},
+			Actor: "user:typeadmin",
+			Scope: "domain/delete",
+			Types: []string{"domain", "app"},
 		})
 		if err != nil {
 			t.Fatalf("Scope() err = %v", err)
@@ -583,16 +600,76 @@ func TestScope(t *testing.T) {
 	t.Run("none when blocked by app cap", func(t *testing.T) {
 		t.Parallel()
 		resp, err := engine.Scope(ctx, "hermes", ScopeReq{
-			Actor:    "user:root",
-			App:      "app:atlas",
-			Scope:    "domain/delete",
-			Prefixes: []string{"domain:"},
+			Actor: "user:root",
+			App:   "app:atlas",
+			Scope: "domain/delete",
+			Types: []string{"domain"},
 		})
 		if err != nil {
 			t.Fatalf("Scope() err = %v", err)
 		}
 		if resp.Mode != ModeNone {
 			t.Fatalf("Mode = %q, want %q", resp.Mode, ModeNone)
+		}
+	})
+}
+
+func TestScopesForFrontend(t *testing.T) {
+	t.Parallel()
+
+	loader := newMemLoader()
+	snap, users := sampleHermesFixture()
+	loader.setService("hermes", snap, users)
+	engine := NewEngine(loader)
+	ctx := context.Background()
+
+	t.Run("returns minimal granted scopes per target", func(t *testing.T) {
+		t.Parallel()
+		resp, err := engine.Scopes(ctx, "hermes", ScopesReq{
+			Actor:   "user:u1",
+			Targets: []string{"domain:platform", "app:atlas", "app:other"},
+		})
+		if err != nil {
+			t.Fatalf("Scopes() err = %v", err)
+		}
+		if !slices.Equal(resp.Scopes["domain:platform"], []string{"app/code", "domain/application/create"}) {
+			t.Fatalf("domain:platform scopes = %v", resp.Scopes["domain:platform"])
+		}
+		if !slices.Equal(resp.Scopes["app:atlas"], []string{"app/code", "domain/application/create"}) {
+			t.Fatalf("app:atlas scopes = %v", resp.Scopes["app:atlas"])
+		}
+		if len(resp.Scopes["app:other"]) != 0 {
+			t.Fatalf("app:other scopes = %v, want empty", resp.Scopes["app:other"])
+		}
+	})
+
+	t.Run("semantic intersection of root star with app capability ceiling", func(t *testing.T) {
+		t.Parallel()
+		resp, err := engine.Scopes(ctx, "hermes", ScopesReq{
+			Actor:   "user:root",
+			App:     "app:atlas",
+			Targets: []string{"domain:platform"},
+		})
+		if err != nil {
+			t.Fatalf("Scopes() err = %v", err)
+		}
+		want := []string{"app/code", "domain/application", "team/member"}
+		if !slices.Equal(resp.Scopes["domain:platform"], want) {
+			t.Fatalf("root + atlas scopes = %v, want %v", resp.Scopes["domain:platform"], want)
+		}
+	})
+
+	t.Run("root without app returns star", func(t *testing.T) {
+		t.Parallel()
+		resp, err := engine.Scopes(ctx, "hermes", ScopesReq{
+			Actor:   "user:root",
+			Targets: []string{"domain:any"},
+		})
+		if err != nil {
+			t.Fatalf("Scopes() err = %v", err)
+		}
+		if !slices.Equal(resp.Scopes["domain:any"], []string{"*"}) {
+			t.Fatalf("root scopes = %v, want [*]", resp.Scopes["domain:any"])
 		}
 	})
 }
@@ -625,6 +702,13 @@ func TestExplainMultiplePathsAndDiagnostics(t *testing.T) {
 		}
 		if len(resp.Paths) != 2 {
 			t.Fatalf("Explain() returned %d paths, want 2: %+v", len(resp.Paths), resp.Paths)
+		}
+		raw, err := json.Marshal(resp)
+		if err != nil {
+			t.Fatalf("json.Marshal(ExplainResp) err = %v", err)
+		}
+		if !strings.Contains(string(raw), `"kind":"link"`) || !strings.Contains(string(raw), `"entity":"user:dual"`) {
+			t.Fatalf("ExplainResp JSON missing string kind or entity key: %s", raw)
 		}
 	})
 
@@ -822,10 +906,10 @@ func BenchmarkScope(b *testing.B) {
 	engine := NewEngine(loader)
 	ctx := context.Background()
 	req := ScopeReq{
-		Actor:    "user:u1",
-		App:      "app:atlas",
-		Scope:    "app/code/debug",
-		Prefixes: []string{"domain:", "app:"},
+		Actor: "user:u1",
+		App:   "app:atlas",
+		Scope: "app/code/debug",
+		Types: []string{"domain", "app"},
 	}
 	if _, err := engine.Scope(ctx, "hermes", req); err != nil {
 		b.Fatalf("warmup failed: %v", err)

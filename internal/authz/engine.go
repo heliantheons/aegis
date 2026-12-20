@@ -276,13 +276,20 @@ func (e *Engine) Check(ctx context.Context, serviceID string, req CheckReq) (boo
 }
 
 // BatchCheck 执行 64 位分块并行分发判定：相位 1 只跑一次，相位 2 仅携带 uint64 短路传播。
-func (e *Engine) BatchCheck(ctx context.Context, serviceID string, req BatchReq) ([]bool, error) {
+// 返回按 target -> scope -> bool 组织的映射，避免调用方依赖下标对齐。
+func (e *Engine) BatchCheck(ctx context.Context, serviceID string, req BatchReq) (*BatchResp, error) {
 	if err := validateBatchReq(serviceID, req); err != nil {
 		return nil, err
 	}
-	results := make([]bool, len(req.Items))
+	resp := &BatchResp{Results: make(map[string]map[string]bool, len(req.Items))}
+	for _, item := range req.Items {
+		if resp.Results[item.Target] == nil {
+			resp.Results[item.Target] = make(map[string]bool)
+		}
+		resp.Results[item.Target][item.Scope] = false
+	}
 	if len(req.Items) == 0 {
-		return results, nil
+		return resp, nil
 	}
 
 	st, snap, err := e.getGraph(ctx, serviceID)
@@ -298,7 +305,7 @@ func (e *Engine) BatchCheck(ctx context.Context, serviceID string, req BatchReq)
 			return nil, err
 		}
 		if len(appGrants) == 0 {
-			return results, nil
+			return resp, nil
 		}
 	}
 
@@ -310,7 +317,7 @@ func (e *Engine) BatchCheck(ctx context.Context, serviceID string, req BatchReq)
 		return nil, err
 	}
 	if len(grants) == 0 {
-		return results, nil
+		return resp, nil
 	}
 
 	serviceRoot := snap.ServiceRoot
@@ -318,14 +325,16 @@ func (e *Engine) BatchCheck(ctx context.Context, serviceID string, req BatchReq)
 		end := min(base+64, len(req.Items))
 		chunk := req.Items[base:end]
 		allowedBits := e.evalBatchChunk(snap, &ov, grants, appGrants, req.App != "", serviceRoot, chunk, now)
-		for i := range chunk {
-			results[base+i] = (allowedBits & (uint64(1) << i)) != 0
+		for i, item := range chunk {
+			if (allowedBits & (uint64(1) << i)) != 0 {
+				resp.Results[item.Target][item.Scope] = true
+			}
 		}
 	}
-	return results, nil
+	return resp, nil
 }
 
-// Scope 执行 List 下推边界查询，返回 none / all / scoped。
+// Scope 执行 List 下推边界查询，返回 none / all / scoped（Targets 按纯资源类型名分组，无尾冒号）。
 func (e *Engine) Scope(ctx context.Context, serviceID string, req ScopeReq) (*ScopeResp, error) {
 	if err := validateScopeReq(serviceID, req); err != nil {
 		return nil, err
@@ -354,7 +363,54 @@ func (e *Engine) Scope(ctx context.Context, serviceID string, req ScopeReq) (*Sc
 	if len(grants) == 0 {
 		return &ScopeResp{Mode: ModeNone}, nil
 	}
-	return e.collectScope(snap, &ov, grants, mask, snap.ServiceRoot, req.Prefixes, now), nil
+	return e.collectScope(snap, &ov, grants, mask, snap.ServiceRoot, req.Types, now), nil
+}
+
+// Scopes 查询主体在每个指定 target 上拥有的有效 scope 列表（已去冗余并按 app 能力上限裁剪）。
+// 适用于前端进页面时一次拉回菜单与按钮权限，在本地按 '/' 前缀匹配。
+func (e *Engine) Scopes(ctx context.Context, serviceID string, req ScopesReq) (*ScopesResp, error) {
+	if err := validateScopesReq(serviceID, req); err != nil {
+		return nil, err
+	}
+	resp := &ScopesResp{Scopes: make(map[string][]string, len(req.Targets))}
+	for _, t := range req.Targets {
+		resp.Scopes[t] = []string{}
+	}
+	if len(req.Targets) == 0 {
+		return resp, nil
+	}
+
+	st, snap, err := e.getGraph(ctx, serviceID)
+	if err != nil {
+		return nil, err
+	}
+	now := e.now().Unix()
+
+	var appScopes []string
+	if req.App != "" {
+		appGrants, err := e.collectAppGrants(ctx, st, snap, req.App, now)
+		if err != nil {
+			return nil, err
+		}
+		appScopes = collectRawScopes(snap, appGrants)
+		if len(appScopes) == 0 {
+			return resp, nil
+		}
+	}
+
+	var ov overlay
+	ov.init(snap, req.Edges)
+	var grantBuf [8]policyHit
+	grants, err := e.walkLinks(ctx, st, snap, &ov, req.Actor, now, grantBuf[:0])
+	if err != nil {
+		return nil, err
+	}
+	if len(grants) == 0 {
+		return resp, nil
+	}
+
+	e.collectTargetScopes(snap, &ov, grants, appScopes, req.App != "", req.Targets, now, resp.Scopes)
+	return resp, nil
 }
 
 func (e *Engine) stateFor(serviceID string) *serviceState {
@@ -578,21 +634,50 @@ func stepCheckPass(
 	queue []queueNode,
 ) (bool, []queueNode) {
 	nextDepth := cur.depth + 1
-	if int(cur.node) < len(snap.Names) {
-		for _, edge := range snap.outSlice(cur.node) {
-			if edge.Kind != EdgePass || (edge.ExpiresAt != 0 && now >= edge.ExpiresAt) {
-				continue
-			}
-			if targets.has(edge.Peer) {
-				return true, queue
-			}
-			if visited.mark(edge.Peer) {
-				queue = append(queue, queueNode{node: edge.Peer, depth: nextDepth})
-			}
+	hit, queue := stepSkeletonCheckPass(snap, cur.node, nextDepth, now, targets, visited, queue)
+	if hit {
+		return true, queue
+	}
+	return stepOverlayCheckPass(ov, cur.node, nextDepth, now, targets, visited, queue)
+}
+
+func stepSkeletonCheckPass(
+	snap *Graph,
+	cur nodeID,
+	nextDepth int,
+	now int64,
+	targets targetSet,
+	visited *epochSet,
+	queue []queueNode,
+) (bool, []queueNode) {
+	if int(cur) >= len(snap.Names) {
+		return false, queue
+	}
+	for _, edge := range snap.outSlice(cur) {
+		if !isActivePass(edge.Kind, edge.ExpiresAt, now) {
+			continue
+		}
+		if targets.has(edge.Peer) {
+			return true, queue
+		}
+		if visited.mark(edge.Peer) {
+			queue = append(queue, queueNode{node: edge.Peer, depth: nextDepth})
 		}
 	}
-	for _, oe := range ov.extraOut(cur.node) {
-		if oe.kind != EdgePass || (oe.expiresAt != 0 && now >= oe.expiresAt) {
+	return false, queue
+}
+
+func stepOverlayCheckPass(
+	ov *overlay,
+	cur nodeID,
+	nextDepth int,
+	now int64,
+	targets targetSet,
+	visited *epochSet,
+	queue []queueNode,
+) (bool, []queueNode) {
+	for _, oe := range ov.extraOut(cur) {
+		if !isActivePass(oe.kind, oe.expiresAt, now) {
 			continue
 		}
 		if targets.has(oe.peer) {
@@ -603,6 +688,10 @@ func stepCheckPass(
 		}
 	}
 	return false, queue
+}
+
+func isActivePass(kind EdgeKind, expiresAt, now int64) bool {
+	return kind == EdgePass && (expiresAt == 0 || now < expiresAt)
 }
 
 type batchChunkCtx struct {
@@ -788,7 +877,7 @@ func (e *Engine) collectScope(
 	grants []policyHit,
 	mask bitSet,
 	serviceRoot string,
-	prefixes []string,
+	types []string,
 	now int64,
 ) *ScopeResp {
 	visited := e.borrowEpochSet(ov.nodeCount())
@@ -796,13 +885,13 @@ func (e *Engine) collectScope(
 
 	var qBuf [16]queueNode
 	queue := qBuf[:0]
-	bucket := make(map[string]map[string]struct{}, len(prefixes))
+	bucket := make(map[string]map[string]struct{}, len(types))
 
 	for _, g := range grants {
 		if !snap.Policies[g.policyIdx].intersects(mask) || !visited.mark(g.target) {
 			continue
 		}
-		if collectNodePrefix(ov.name(g.target), serviceRoot, prefixes, bucket) {
+		if collectNodeType(ov.name(g.target), serviceRoot, types, bucket) {
 			return &ScopeResp{Mode: ModeAll}
 		}
 		if g.depth < e.maxDepth {
@@ -815,7 +904,7 @@ func (e *Engine) collectScope(
 		if cur.depth >= e.maxDepth {
 			continue
 		}
-		hitAll, nextQ := stepScopePass(snap, ov, cur, now, serviceRoot, prefixes, visited, bucket, queue)
+		hitAll, nextQ := stepScopePass(snap, ov, cur, now, serviceRoot, types, visited, bucket, queue)
 		if hitAll {
 			return &ScopeResp{Mode: ModeAll}
 		}
@@ -830,51 +919,60 @@ func stepScopePass(
 	cur queueNode,
 	now int64,
 	serviceRoot string,
-	prefixes []string,
+	types []string,
 	visited *epochSet,
 	bucket map[string]map[string]struct{},
 	queue []queueNode,
 ) (bool, []queueNode) {
 	nextDepth := cur.depth + 1
-	if int(cur.node) < len(snap.Names) {
-		for _, edge := range snap.outSlice(cur.node) {
-			if edge.Kind != EdgePass || (edge.ExpiresAt != 0 && now >= edge.ExpiresAt) || !visited.mark(edge.Peer) {
-				continue
-			}
-			if collectNodePrefix(ov.name(edge.Peer), serviceRoot, prefixes, bucket) {
-				return true, queue
-			}
-			queue = append(queue, queueNode{node: edge.Peer, depth: nextDepth})
-		}
-	}
-	for _, oe := range ov.extraOut(cur.node) {
-		if oe.kind != EdgePass || (oe.expiresAt != 0 && now >= oe.expiresAt) || !visited.mark(oe.peer) {
-			continue
-		}
-		if collectNodePrefix(ov.name(oe.peer), serviceRoot, prefixes, bucket) {
+	peers := collectActivePassPeers(snap, ov, cur.node, now, visited)
+	for _, peer := range peers {
+		if collectNodeType(ov.name(peer), serviceRoot, types, bucket) {
 			return true, queue
 		}
-		queue = append(queue, queueNode{node: oe.peer, depth: nextDepth})
+		queue = append(queue, queueNode{node: peer, depth: nextDepth})
 	}
 	return false, queue
 }
 
-func collectNodePrefix(name, serviceRoot string, prefixes []string, bucket map[string]map[string]struct{}) bool {
+func collectActivePassPeers(snap *Graph, ov *overlay, cur nodeID, now int64, visited *epochSet) []nodeID {
+	var peers []nodeID
+	if int(cur) < len(snap.Names) {
+		for _, edge := range snap.outSlice(cur) {
+			if isActivePass(edge.Kind, edge.ExpiresAt, now) && visited.mark(edge.Peer) {
+				peers = append(peers, edge.Peer)
+			}
+		}
+	}
+	for _, oe := range ov.extraOut(cur) {
+		if isActivePass(oe.kind, oe.expiresAt, now) && visited.mark(oe.peer) {
+			peers = append(peers, oe.peer)
+		}
+	}
+	return peers
+}
+
+func collectNodeType(name, serviceRoot string, types []string, bucket map[string]map[string]struct{}) bool {
 	if name == serviceRoot {
 		return true
 	}
-	for _, prefix := range prefixes {
-		if name == prefix+"*" {
+	typ, id, ok := strings.Cut(name, ":")
+	if !ok || id == "" {
+		return false
+	}
+	for _, want := range types {
+		if typ != want {
+			continue
+		}
+		if id == "*" {
 			return true
 		}
-		if strings.HasPrefix(name, prefix) {
-			set := bucket[prefix]
-			if set == nil {
-				set = make(map[string]struct{})
-				bucket[prefix] = set
-			}
-			set[name[len(prefix):]] = struct{}{}
+		set := bucket[typ]
+		if set == nil {
+			set = make(map[string]struct{})
+			bucket[typ] = set
 		}
+		set[id] = struct{}{}
 	}
 	return false
 }
@@ -884,15 +982,138 @@ func buildScopeResp(bucket map[string]map[string]struct{}) *ScopeResp {
 		return &ScopeResp{Mode: ModeNone}
 	}
 	out := make(map[string][]string, len(bucket))
-	for prefix, set := range bucket {
+	for typ, set := range bucket {
 		ids := make([]string, 0, len(set))
 		for id := range set {
 			ids = append(ids, id)
 		}
 		slices.Sort(ids)
-		out[prefix] = ids
+		out[typ] = ids
 	}
 	return &ScopeResp{Mode: ModeScoped, Targets: out}
+}
+
+type policyStart struct {
+	target nodeID
+	depth  int
+}
+
+func (e *Engine) collectTargetScopes(
+	snap *Graph,
+	ov *overlay,
+	grants []policyHit,
+	appScopes []string,
+	hasApp bool,
+	targets []string,
+	now int64,
+	out map[string][]string,
+) {
+	uniqueTargets, nodeToTargets := indexUniqueTargets(ov, snap.ServiceRoot, targets)
+	startPolicies := groupStartPolicies(grants)
+	collected := make([][]string, len(uniqueTargets))
+
+	for start, pIdxs := range startPolicies {
+		hitIdxs := e.reachableTargetIndexes(snap, ov, start.target, start.depth, nodeToTargets, now)
+		appendTargetRawScopes(snap, collected, hitIdxs, pIdxs)
+	}
+
+	for idx, t := range uniqueTargets {
+		out[t] = finalizeTargetScopes(collected[idx], appScopes, hasApp)
+	}
+}
+
+func indexUniqueTargets(ov *overlay, serviceRoot string, targets []string) ([]string, map[nodeID][]int) {
+	uniqueTargets := make([]string, 0, len(targets))
+	seen := make(map[string]struct{}, len(targets))
+	nodeToTargets := make(map[nodeID][]int, len(targets)*2)
+	for _, t := range targets {
+		if _, dup := seen[t]; dup {
+			continue
+		}
+		seen[t] = struct{}{}
+		idx := len(uniqueTargets)
+		uniqueTargets = append(uniqueTargets, t)
+		ts := ov.matchTargets(t, serviceRoot)
+		for j := range ts.n {
+			nodeToTargets[ts.ids[j]] = append(nodeToTargets[ts.ids[j]], idx)
+		}
+	}
+	return uniqueTargets, nodeToTargets
+}
+
+func groupStartPolicies(grants []policyHit) map[policyStart][]uint32 {
+	grouped := make(map[policyStart][]uint32, len(grants))
+	for _, g := range grants {
+		key := policyStart{target: g.target, depth: g.depth}
+		grouped[key] = append(grouped[key], g.policyIdx)
+	}
+	return grouped
+}
+
+func appendTargetRawScopes(snap *Graph, collected [][]string, hitIdxs []int, pIdxs []uint32) {
+	for _, idx := range hitIdxs {
+		for _, pIdx := range pIdxs {
+			collected[idx] = append(collected[idx], snap.PolicyRawScopes[pIdx]...)
+		}
+	}
+}
+
+func finalizeTargetScopes(raw, appScopes []string, hasApp bool) []string {
+	scopes := pruneRedundantScopes(raw)
+	if hasApp {
+		scopes = intersectScopes(scopes, appScopes)
+	}
+	slices.Sort(scopes)
+	if scopes == nil {
+		return []string{}
+	}
+	return scopes
+}
+
+func (e *Engine) reachableTargetIndexes(
+	snap *Graph,
+	ov *overlay,
+	start nodeID,
+	depth int,
+	nodeToTargets map[nodeID][]int,
+	now int64,
+) []int {
+	visited := e.borrowEpochSet(ov.nodeCount())
+	defer e.returnEpochSet(visited)
+
+	var qBuf [16]queueNode
+	qBuf[0] = queueNode{node: start, depth: depth}
+	queue := qBuf[:1]
+	visited.mark(start)
+
+	hitSet := make(map[int]struct{})
+	for head := 0; head < len(queue); head++ {
+		cur := queue[head]
+		for _, tIdx := range nodeToTargets[cur.node] {
+			hitSet[tIdx] = struct{}{}
+		}
+		if cur.depth >= e.maxDepth {
+			continue
+		}
+		nextDepth := cur.depth + 1
+		for _, peer := range collectActivePassPeers(snap, ov, cur.node, now, visited) {
+			queue = append(queue, queueNode{node: peer, depth: nextDepth})
+		}
+	}
+
+	out := make([]int, 0, len(hitSet))
+	for idx := range hitSet {
+		out = append(out, idx)
+	}
+	return out
+}
+
+func collectRawScopes(snap *Graph, grants []policyHit) []string {
+	var raw []string
+	for _, g := range grants {
+		raw = append(raw, snap.PolicyRawScopes[g.policyIdx]...)
+	}
+	return pruneRedundantScopes(raw)
 }
 
 func (e *Engine) allowApp(
@@ -1034,12 +1255,30 @@ func validateScopeReq(serviceID string, req ScopeReq) error {
 	if !validScope(req.Scope) {
 		return fmt.Errorf("%w: invalid scope %q", ErrInvalidInput, req.Scope)
 	}
-	if len(req.Prefixes) == 0 {
-		return fmt.Errorf("%w: prefixes must not be empty", ErrInvalidInput)
+	if len(req.Types) == 0 {
+		return fmt.Errorf("%w: types must not be empty", ErrInvalidInput)
 	}
-	for _, p := range req.Prefixes {
-		if len(p) < 2 || p[len(p)-1] != ':' || hasWhitespace(p) {
-			return fmt.Errorf("%w: invalid prefix %q", ErrInvalidInput, p)
+	for _, typ := range req.Types {
+		if !validEntityType(typ) {
+			return fmt.Errorf("%w: invalid entity type %q", ErrInvalidInput, typ)
+		}
+	}
+	return nil
+}
+
+func validateScopesReq(serviceID string, req ScopesReq) error {
+	if serviceID == "" || hasWhitespace(serviceID) {
+		return fmt.Errorf("%w: invalid service_id", ErrInvalidInput)
+	}
+	if !validEntity(req.Actor) {
+		return fmt.Errorf("%w: invalid actor %q", ErrInvalidInput, req.Actor)
+	}
+	if req.App != "" && !validEntity(req.App) {
+		return fmt.Errorf("%w: invalid app %q", ErrInvalidInput, req.App)
+	}
+	for i, target := range req.Targets {
+		if !validEntity(target) {
+			return fmt.Errorf("%w: invalid target at targets[%d]: %q", ErrInvalidInput, i, target)
 		}
 	}
 	return nil
