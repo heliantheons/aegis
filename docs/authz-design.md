@@ -64,7 +64,7 @@
 
 ## 4. 存储层设计（PostgreSQL 18 / Hermes）
 
-维护 **2 张核心表 + 1 张短周期无行锁同步水位表**，全部按 `service_id` 严格隔离，不做人工 `type`/`id` 拆列。
+仅维护 **2 张核心表**（`t_policy` 与 `t_relationship`），全部按 `service_id` 严格隔离，不做人工 `type`/`id` 拆列，不建多余的变更流水表或审计表。
 
 ### 4.1 策略表 `t_policy`（预制常驻 `scope` 包）
 
@@ -163,32 +163,12 @@ CREATE INDEX idx_relationship_expires_at
     WHERE expires_at IS NOT NULL;
 ```
 
-### 4.3 增量同步水位表 `t_authz_change`（短周期、无行锁、非审计）
+### 4.3 事务内变更广播（PostgreSQL `NOTIFY` / `LISTEN`）
 
-用于解决 Keryx 事件偶发丢失与 `DELETE` 删边对账，同时采用纯 `INSERT` 追加模型，避免单行版本号 `UPDATE` 在高并发写边时的行锁争抢。**不承载审计字段**，定时清理过期记录（如保留 24 小时；若消费者落后超过清理窗口则自动回退到单服务重拉）。
-
-```sql
-CREATE TABLE IF NOT EXISTS t_authz_change (
-    seq         BIGINT       GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    service_id  TEXT         NOT NULL CHECK (char_length(service_id) > 0 AND service_id !~ '\s'),
-    kind        SMALLINT     NOT NULL CHECK (kind IN (1, 2)), -- 1=policy, 2=relationship
-    op          SMALLINT     NOT NULL CHECK (op IN (1, 2)),   -- 1=upsert, 2=delete
-    is_skeleton BOOLEAN      NOT NULL DEFAULT TRUE,           -- FALSE=user:* 入口边（仅失效单用户缓存，不刷骨架）
-    entity_key  TEXT         NOT NULL CHECK (char_length(entity_key) > 0),
-    created_at  TIMESTAMPTZ  NOT NULL DEFAULT NOW()
-);
-
-COMMENT ON TABLE t_authz_change IS '短周期权限增量同步水位（定时清理，供 Aegis 增量追平与删边对账，不承载审计）';
-
--- Aegis 按 service_id 增量追平 seq > last_seq（Index-Only Scan）
-CREATE INDEX idx_authz_change_service_seq
-    ON t_authz_change (service_id, seq)
-    INCLUDE (kind, op, is_skeleton, entity_key);
-
--- 后台定时清理过期流水
-CREATE INDEX idx_authz_change_created_at
-    ON t_authz_change (created_at);
-```
+不额外维护变更流水表与 `seq` 水位，直接复用 PostgreSQL 事务级 `LISTEN/NOTIFY`：
+- Hermes 修改 `t_policy` / `t_relationship` 时，在**同一数据库事务内**执行 `SELECT pg_notify('authz_changed', '{"service_id":"...","skeleton":true|false,"entity":"..."}')`——PostgreSQL 保证事务提交才投递、回滚自动丢弃，零额外表与清理任务；
+- Hermes 进程内维持 `LISTEN authz_changed` 监听通道，经 gRPC Watch 流实时扇出给所有 Aegis 实例（保持 Aegis 无 DB 依赖）；
+- 断线重连或慢消费者溢流时自动广播全量重载兜底信号（`service_id = ""`），Aegis 立即清空用户缓存并重建当前已加载服务。
 
 ### 4.4 现有周边表对齐
 
@@ -246,7 +226,6 @@ type nodeID uint32
 
 type Graph struct {
     ServiceID string
-    Seq       uint64 // 对齐 t_authz_change.seq
 
     // 1. 节点字符串整数化（热路径零字符串分配与哈希）
     Nodes map[string]nodeID
@@ -287,7 +266,7 @@ type graphEdge struct {
 2. **用户入口边缓存层（分片缓存 + `singleflight`）**：
    - `user:*` 起点边按 `(service_id, user_id)` 存入 64 分片有界缓存，未命中时经 `singleflight` 合并回源走 `uk_relationship` 单次 Index-Only Scan（超大服务可叠 Redis 二级缓存）；
    - **中小体量服务**（如总 `user:` 边数低于阈值）可在首次加载时将 `user:` 边一并预热进分片缓存，运行时 **100% 命中、0 回源**；
-   - **消除写放大**：用户归属变更或个人临时授权写入时 `t_authz_change.is_skeleton = FALSE`，仅 O(1) 失效该 `user_id` 的缓存 key，**完全不触发骨架 `Graph` 重建**。
+   - **消除写放大**：用户归属变更或个人临时授权写入时 PG `NOTIFY` 携带 `skeleton: false` 与 `entity: "user:<id>"`，Aegis 仅 O(1) 失效该用户的缓存 key，**完全不触发骨架 `Graph` 重建**。
 
 ### 5.3 祖先掩码 `Mask` 与纯正向两阶段按位传递
 
@@ -301,8 +280,7 @@ type graphEdge struct {
      - `Check` 只需 1 bit（`Policies[pIdx].Intersects(mask)`），命中目标（精确 `target`、`<type>:*` 或 `service:<service_id>`）直接短路返回 `true`；
      - `BatchCheck` 按 64 条切块，将命中的项投影成单个 **`uint64`（8 字节）** 沿相位 2 下传，命中即清零 `pendingBits`，`pendingBits == 0` 立刻终止；
    - **相位 2（仅走 `EdgePass` `*`）**：携带位图沿常驻 `*` 边与请求 `edges` 临时边向下透传，绝不再走 `EdgeLink` 或二次激活下游 `EdgePolicy`；
-   - **天然断环与深度上限**：相位 2 按 `newMask := incoming &^ seen[node]` 去重，全流程限制总跳数 `maxDepth`（默认 `16`）；
-   - **调用方应用能力上限（`allowApp`）**：若请求携带 `app`，额外校验 `app` 是否能经相位 1 到达 `service:<service_id>` 并满足目标 `mask`。
+   - **天然断环与深度上限**：相位 2 按 `newMask := incoming &^ seen[node]` 去重，全流程限制总跳数 `maxDepth`（默认 `16`）；图引擎完全实体无关，不硬编码 `app` 等业务特例。
 
 ### 5.4 面向十万级 QPS 的传输与演进路径
 
@@ -460,7 +438,7 @@ Explain (管理): user:u1 ─▶ team:dev ─▶ domain:platform   ──▶   �
 - **输入**：`service_id`（可选，跨服务仅限 `hermes` 控制面）、`actor`、`scope`、`target`（可选 `edges`）；
 - **执行**：直接运行在 Aegis **线上同一份 `Graph` + `userCache`** 上，走不剪枝、带路径记录的诊断遍历，确保 `Explain` 看到的计算过程与线上 `Check` **100% 同源**；
 - **返回**：
-  - 最终判定结果（`allowed`、当前快照 `seq`）；
+  - 最终判定结果（`allowed`）；
   - **全部命中计算链路 `paths`**（逐跳列出 `entity` / `relation` / `target` / `kind`（`"link"` / `"policy"` / `"pass"`） / `overlay`，与 `t_relationship` / `edges` 字段一致；同时给出命中的 `policy_id`、`matched_scope` 及是否命中隐式 `wildcard_root`）——便于管理员在**权限裁剪**时一眼识别是否存在多条独立可达路径，避免只删一条边仍残留权限；
   - 若不可达，给出断路提示 `reason` 与跳过的过期边数 `expired_edges`（例如无策略覆盖目标 `scope`、主体无出边、或仅存在已过期边）。
 
@@ -473,22 +451,23 @@ Explain (管理): user:u1 ─▶ team:dev ─▶ domain:platform   ──▶   �
 - **Fail-Closed**：快照未就绪、网络异常、超时或内部错误时一律拒绝放行。
 - **TTL 实时生效**：预热查询过滤已过期边；内存遍历时再次校验 `edge.ExpiresAt > now`，确保临时授权到点立即失效，不受缓存或清理任务延迟影响。
 - **循环引用防护**：Hermes 写 `t_policy` 时与 Aegis 预热编译期双重执行拓扑排序检测 `@` 环；编译期检测到异常环拒绝切换新快照并告警，保留上一版可用快照。
-- **变更事件与审计解耦**：Hermes 修改 `t_policy` / `t_relationship` 时，同事务向 `t_authz_change` 追加同步水位记录，提交后按 `eventing-harness` 规范经 Keryx 发布领域事件（如 `com.heliantheons.authz.changed`）：
-  - **Aegis** 订阅事件执行单服务增量刷新或单用户缓存失效，并定时通过 `t_authz_change` 兜底追平漏消息与删边；
-  - **独立审计服务** 订阅同一事件流统一落盘审计日志，权限库本身不承载任何审计表或审计字段。
+- **变更广播与审计解耦**：
+  - **在线缓存同步（PG `NOTIFY` / `LISTEN`）**：Hermes 修改 `t_policy` / `t_relationship` 同事务发送 `pg_notify('authz_changed', ...)`，由 Hermes `LISTEN` 后经 gRPC Watch 流扇出给各 Aegis 实例执行单服务 `Reload` 或单用户 `EvictUser`；`LISTEN` 断线重连或缓冲溢流时自动触发全量 `ReloadAll` 兜底，彻底省去变更流水表与 `seq` 游标；
+  - **审计事件解耦**：Hermes 另经 `AuthzEventPublisher`（Keryx）向独立审计服务投递变更事件，权限库本身不承载任何审计表或审计字段。
 
 ---
 
 ## 8. 演进与分期落地计划
 
-1. **Phase 1 — Hermes 存储、管理接口与事件基座**
-   - 迁移/落地 `t_policy`、`t_relationship` 与 `t_authz_change` 表结构及覆盖/部分索引；
-   - 以向后兼容方式在 `proto/v1` 新增 `AuthzService`（预热骨架 / 全量 / 增量水位 / 单用户入口边点查），通过 `buf breaking` 检查并发布新 `schema/*` tag；
+1. **Phase 1 — Hermes 存储、管理接口与 `NOTIFY` 基座**
+   - 迁移/落地 `t_policy` 与 `t_relationship` 表结构及覆盖/部分索引；
+   - 实现事务内 `pg_notify('authz_changed', ...)` 与 `AuthzBroker`（`PG LISTEN` + 重连全量重载兜底）；
    - 提供按 `service_id` 隔离的 `Policy` + `Relation` 管理 CRUD 与双向检索 API；
-   - 预留 `AuthzEventPublisher` 接口并按 `eventing-harness` 接入 Keryx 发布变更事件（供 Aegis 与独立审计服务订阅）。
+   - 以向后兼容方式在 `proto/v1` 新增 `AuthzService`（预热骨架 / 单用户入口边点查 / `Watch` 变更流），通过 `buf breaking` 检查并发布新 `schema/*` tag；
+   - 预留 `AuthzEventPublisher` 接口接入 Keryx 供独立审计服务订阅。
 2. **Phase 2 — Aegis 内存权限引擎与 `Explain`**
-   - 新增 `internal/authz`（按 `service_id` 隔离的 `Graph`、`ScopeTree`、CSR 邻接表、分片无锁 `user:` 缓存 + `singleflight`、增量追平与 `Check` / `BatchCheck` / `Scope` / `Explain`）；
-   - 上线 HTTP `/api/authz/{check,batch-check,scope,explain}` 与 gRPC `AuthzService/{Check,BatchCheck,Scope}`，对齐并逐步下线旧 `/api/check`。
+   - 新增 `internal/authz`（按 `service_id` 隔离的 `Graph`、`ScopeTree`、CSR 邻接表、分片无锁 `user:` 缓存 + `singleflight`、`ApplyNotice` 实时刷新与 `Check` / `BatchCheck` / `Scope` / `Scopes` / `Explain`）；
+   - 上线后端 CT 接口 `/api/authz/{check,batch-check,scope,explain}`、前端 UAT 自查接口 `/api/authz/self/{check,batch-check,scopes}` 与 gRPC `AuthzService`，对齐并逐步下线旧 `/api/check`。
 3. **Phase 3 — `aegis-go` SDK 升级**
    - 修复当前断裂的 `Manager.Check` 协议，切入 gRPC 主通道，补齐 `BatchCheck`、`Scope` 与 `edges` 支持；
    - 升级 `guard/requirement` 组合器将多条权限条件折叠为单次 `BatchCheck`；
