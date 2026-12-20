@@ -333,7 +333,6 @@ Explain (管理): user:u1 ─▶ team:dev ─▶ domain:platform   ──▶   �
 ```json
 {
   "actor": "user:u1",
-  "app": "app:atlas",
   "scope": "app/code/debug",
   "target": "app:atlas",
   "edges": [
@@ -352,7 +351,6 @@ Explain (管理): user:u1 ─▶ team:dev ─▶ domain:platform   ──▶   �
 ```json
 {
   "actor": "user:u1",
-  "app": "app:atlas",
   "edges": [
     { "entity": "domain:platform", "relation": "*", "target": "app:atlas" }
   ],
@@ -385,7 +383,7 @@ Explain (管理): user:u1 ─▶ team:dev ─▶ domain:platform   ──▶   �
 按 `target -> scope -> bool` 映射返回，避免调用方依赖数组下标对齐（且与前后端按对象/操作查询的语义一致）。
 
 执行优化：
-1. 同 `(actor, app, edges)` 只跑一次相位 1（只查一次 `user:` 入口边）；
+1. 同 `(actor, edges)` 只跑一次相位 1（只查一次 `user:` 入口边）；
 2. 按 64 条切块（`uint64` query mask），同块内缓存 `policyIdx -> uint64` 投影，命中即短路 `allowedBits |= hit; pendingBits &^= hit`，`pendingBits == 0` 提前终止；
 3. **`aegis-go` 联动**：`guard/requirement` 的 `AnyOf` / `AllOf` / `Not` 先判定本地零成本条件（`User` / `Factor`），将剩余所有权限条件合并为 **1 次 `BatchCheck`**，拿回位结果后本地求布尔树。
 
@@ -396,7 +394,6 @@ Explain (管理): user:u1 ─▶ team:dev ─▶ domain:platform   ──▶   �
 ```json
 {
   "actor": "user:u1",
-  "app": "app:atlas",
   "scope": "domain/application/read",
   "types": ["domain", "app"],
   "edges": []
@@ -425,13 +422,13 @@ Explain (管理): user:u1 ─▶ team:dev ─▶ domain:platform   ──▶   �
 前端（如 Atlas / Pallas）持有用户自己的 `UAT`（`Authorization: Bearer <UAT>`），可直接调用 Aegis 的 `/api/authz/self/*` 端点完成按钮、菜单与页面元素的权限判定（跨域 CORS + `Cache-Control: no-store`）。
 
 **强安全边界**：
-- `service_id = uat.Audience()`、`actor = "user:" + uat.OpenID()`、`app = "app:" + uat.ClientID()` **全部从服务端验签后的 UAT 强制推导**；
-- 请求体**严禁接受 `actor`、`app`、`edges`**（防止客户端越权查他人权限或伪造临时桥接边）；
+- `service_id = uat.Audience()`、`actor = "user:" + uat.OpenID()` **全部从服务端验签后的 UAT 强制推导**（应用与服务的准入及 OAuth scope 边界已在 Token 签发阶段完成，图引擎本身不感知 `app`）；
+- 请求体**严禁接受 `actor`、`edges`**（防止客户端越权查他人权限或伪造临时桥接边）；
 - 不对浏览器暴露 `/api/authz/scope`（防全图枚举）与 `/api/authz/explain`（防权限拓扑泄露）；
 - 前端自查结果**仅用于 UI 渲染显隐**，所有写操作与敏感读操作仍由后端业务服务使用 CT 调 `/api/authz/check` 做最终强兜底。
 
 三个前端端点：
-- `POST /api/authz/self/scopes`（**首推**：进页面一次拉回当前用户在指定目标上已去冗余、已按 `app` 能力裁剪的有效 `scope` 列表，前端本地按 `/` 前缀匹配）：
+- `POST /api/authz/self/scopes`（**首推**：进页面一次拉回当前用户在指定目标上已去冗余的有效 `scope` 列表，前端本地按 `/` 前缀匹配）：
   - 请求：`{ "targets": ["domain:platform", "app:atlas"] }`
   - 响应：`{ "scopes": { "domain:platform": ["domain/application/create"], "app:atlas": ["app/code"] } }`
 - `POST /api/authz/self/batch-check`（针对明确操作清单批量自查）：
@@ -460,12 +457,12 @@ Explain (管理): user:u1 ─▶ team:dev ─▶ domain:platform   ──▶   �
 
 `POST /api/authz/explain`（仅限高权管理调用，绝不对普通业务鉴权或浏览器 UAT 暴露）
 
-- **输入**：`service_id`（可选，跨服务仅限 `hermes` 控制面）、`actor`、`scope`、`target`（可选 `app`、`edges`）；
+- **输入**：`service_id`（可选，跨服务仅限 `hermes` 控制面）、`actor`、`scope`、`target`（可选 `edges`）；
 - **执行**：直接运行在 Aegis **线上同一份 `Graph` + `userCache`** 上，走不剪枝、带路径记录的诊断遍历，确保 `Explain` 看到的计算过程与线上 `Check` **100% 同源**；
 - **返回**：
-  - 最终判定结果（`allowed`、当前快照 `seq`、`app_allowed`）；
+  - 最终判定结果（`allowed`、当前快照 `seq`）；
   - **全部命中计算链路 `paths`**（逐跳列出 `entity` / `relation` / `target` / `kind`（`"link"` / `"policy"` / `"pass"`） / `overlay`，与 `t_relationship` / `edges` 字段一致；同时给出命中的 `policy_id`、`matched_scope` 及是否命中隐式 `wildcard_root`）——便于管理员在**权限裁剪**时一眼识别是否存在多条独立可达路径，避免只删一条边仍残留权限；
-  - 若不可达，给出断路提示 `reason` 与跳过的过期边数 `expired_edges`（例如被 `app` 能力上限拦截、无策略覆盖目标 `scope`、或仅存在已过期边）。
+  - 若不可达，给出断路提示 `reason` 与跳过的过期边数 `expired_edges`（例如无策略覆盖目标 `scope`、主体无出边、或仅存在已过期边）。
 
 ---
 
