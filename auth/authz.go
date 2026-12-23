@@ -251,7 +251,7 @@ func (h *Handler) requireAuthzService(c *gin.Context) (string, bool) {
 
 func (h *Handler) requireSelfAuthz(c *gin.Context) (selfAuthzContext, bool) {
 	tokenStr := bearerToken(c.GetHeader(HeaderAuthorization))
-	if tokenStr == "" || h.tokenSvc == nil {
+	if tokenStr == "" {
 		h.authzError(c, autherrors.NewInvalidToken("missing access token"))
 		return selfAuthzContext{}, false
 	}

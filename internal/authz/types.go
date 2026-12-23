@@ -22,8 +22,6 @@ var (
 	ErrPolicyCycle = errors.New("policy reference cycle")
 	// ErrUnknownPolicy 表示引用了不存在的策略。
 	ErrUnknownPolicy = errors.New("unknown policy reference")
-	// ErrNotReady 表示服务的内存权限图尚未就绪。
-	ErrNotReady = errors.New("authz graph not ready")
 )
 
 // EdgeKind 表示权限图中的边类型。
@@ -37,20 +35,6 @@ const (
 	// EdgePass 相位 2 权限透传边（*）。
 	EdgePass
 )
-
-// String 返回边类型的可读名称。
-func (k EdgeKind) String() string {
-	switch k {
-	case EdgeLink:
-		return "link"
-	case EdgePolicy:
-		return "policy"
-	case EdgePass:
-		return "pass"
-	default:
-		return "unknown"
-	}
-}
 
 // Policy 表示服务内一条预制常驻 scope 策略包。
 type Policy struct {
@@ -143,13 +127,8 @@ type ScopesReq struct {
 	Edges   []Edge   `json:"edges,omitempty"`
 }
 
-// ExplainReq 管理端路径诊断请求。
-type ExplainReq struct {
-	Actor  string `json:"actor"`
-	Scope  string `json:"scope"`
-	Target string `json:"target"`
-	Edges  []Edge `json:"edges,omitempty"`
-}
+// ExplainReq 管理端路径诊断请求（与 CheckReq 同构）。
+type ExplainReq = CheckReq
 
 // classifyRelation 解析边类型；对于 @<policy_id> 返回策略 ID。
 func classifyRelation(rel string) (EdgeKind, string, bool) {

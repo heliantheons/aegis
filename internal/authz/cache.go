@@ -32,9 +32,6 @@ type userCache struct {
 }
 
 func newUserCache(maxSize int) *userCache {
-	if maxSize <= 0 {
-		maxSize = defaultUserCacheSize
-	}
 	perShard := max(maxSize/cacheShards, 16)
 	c := &userCache{maxPerShard: perShard}
 	for i := range c.shards {
@@ -102,10 +99,7 @@ func (c *userCache) getOrLoad(ctx context.Context, serviceID, entity string, loa
 	if err != nil {
 		return nil, err
 	}
-	edges, ok := val.([]cachedEdge)
-	if !ok {
-		return nil, fmt.Errorf("%w: unexpected user cache value type", ErrNotReady)
-	}
+	edges, _ := val.([]cachedEdge) //nolint:errcheck // singleflight closure only returns []cachedEdge
 	return edges, nil
 }
 

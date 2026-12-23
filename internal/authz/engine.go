@@ -170,23 +170,7 @@ func NewEngine(loader Loader, opts ...Option) *Engine {
 // Reload 全量重建指定服务的骨架 Graph（若 Loader 返回 UserEdges 则同步预热分片缓存）。
 // 编译失败时保留旧快照不切换（fail-safe）。
 func (e *Engine) Reload(ctx context.Context, serviceID string) error {
-	st := e.stateFor(serviceID)
-	_, err, _ := st.sf.Do("reload", func() (any, error) {
-		data, loadErr := e.loader.LoadService(ctx, serviceID)
-		if loadErr != nil {
-			return nil, fmt.Errorf("加载服务权限数据失败: %w", loadErr)
-		}
-		g, buildErr := BuildGraph(serviceID, data.Policies, data.SkeletonEdges)
-		if buildErr != nil {
-			return nil, fmt.Errorf("编译服务权限图失败: %w", buildErr)
-		}
-		if data.UserEdges != nil {
-			st.users.clear()
-			st.users.prewarm(data.UserEdges)
-		}
-		st.graph.Store(g)
-		return g, nil
-	})
+	_, err := e.reload(ctx, e.stateFor(serviceID), serviceID)
 	return err
 }
 
@@ -194,16 +178,10 @@ func (e *Engine) Reload(ctx context.Context, serviceID string) error {
 func (e *Engine) ReloadAll(ctx context.Context) error {
 	var errs []error
 	e.services.Range(func(key, val any) bool {
-		serviceID, ok := key.(string)
-		if !ok {
-			return true
-		}
-		st, ok := val.(*serviceState)
-		if !ok {
-			return true
-		}
+		serviceID, _ := key.(string) //nolint:errcheck // map only stores string keys
+		st, _ := val.(*serviceState) //nolint:errcheck // map only stores *serviceState
 		st.users.clear()
-		if err := e.Reload(ctx, serviceID); err != nil {
+		if _, err := e.reload(ctx, st, serviceID); err != nil {
 			errs = append(errs, err)
 		}
 		return true
@@ -216,15 +194,9 @@ func (e *Engine) EvictUser(serviceID, entity string) {
 	if entity == "" {
 		return
 	}
-	v, ok := e.services.Load(serviceID)
-	if !ok {
-		return
+	if st, ok := e.loadState(serviceID); ok {
+		st.users.evict(entity)
 	}
-	st, ok := v.(*serviceState)
-	if !ok {
-		return
-	}
-	st.users.evict(entity)
 }
 
 // ApplyNotice 处理来自上游 PG NOTIFY 的权限变更通知：
@@ -235,13 +207,17 @@ func (e *Engine) ApplyNotice(ctx context.Context, n Notice) error {
 	if n.ServiceID == "" {
 		return e.ReloadAll(ctx)
 	}
-	if _, loaded := e.services.Load(n.ServiceID); !loaded {
+	st, loaded := e.loadState(n.ServiceID)
+	if !loaded {
 		return nil
 	}
 	if n.Skeleton {
-		return e.Reload(ctx, n.ServiceID)
+		_, err := e.reload(ctx, st, n.ServiceID)
+		return err
 	}
-	e.EvictUser(n.ServiceID, n.Entity)
+	if n.Entity != "" {
+		st.users.evict(n.Entity)
+	}
 	return nil
 }
 
@@ -391,9 +367,17 @@ func (e *Engine) Scopes(ctx context.Context, serviceID string, req ScopesReq) (m
 	return scopes, nil
 }
 
+func (e *Engine) loadState(serviceID string) (*serviceState, bool) {
+	v, ok := e.services.Load(serviceID)
+	if !ok {
+		return nil, false
+	}
+	st, _ := v.(*serviceState) //nolint:errcheck // map only stores *serviceState
+	return st, true
+}
+
 func (e *Engine) stateFor(serviceID string) *serviceState {
-	if v, ok := e.services.Load(serviceID); ok {
-		st, _ := v.(*serviceState) //nolint:errcheck // map only stores *serviceState
+	if st, ok := e.loadState(serviceID); ok {
 		return st
 	}
 	fresh := &serviceState{users: newUserCache(e.userCacheSize)}
@@ -402,17 +386,38 @@ func (e *Engine) stateFor(serviceID string) *serviceState {
 	return st
 }
 
+func (e *Engine) reload(ctx context.Context, st *serviceState, serviceID string) (*Graph, error) {
+	val, err, _ := st.sf.Do("reload", func() (any, error) {
+		data, loadErr := e.loader.LoadService(ctx, serviceID)
+		if loadErr != nil {
+			return nil, fmt.Errorf("加载服务权限数据失败: %w", loadErr)
+		}
+		g, buildErr := BuildGraph(serviceID, data.Policies, data.SkeletonEdges)
+		if buildErr != nil {
+			return nil, fmt.Errorf("编译服务权限图失败: %w", buildErr)
+		}
+		if data.UserEdges != nil {
+			st.users.clear()
+			st.users.prewarm(data.UserEdges)
+		}
+		st.graph.Store(g)
+		return g, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	g, _ := val.(*Graph) //nolint:errcheck // singleflight closure only returns *Graph
+	return g, nil
+}
+
 func (e *Engine) getGraph(ctx context.Context, serviceID string) (*serviceState, *Graph, error) {
 	st := e.stateFor(serviceID)
 	if g := st.graph.Load(); g != nil {
 		return st, g, nil
 	}
-	if err := e.Reload(ctx, serviceID); err != nil {
+	g, err := e.reload(ctx, st, serviceID)
+	if err != nil {
 		return nil, nil, err
-	}
-	g := st.graph.Load()
-	if g == nil {
-		return nil, nil, ErrNotReady
 	}
 	return st, g, nil
 }
@@ -473,9 +478,6 @@ func expandSkeletonPhase1(
 	grants []policyHit,
 	queue []queueNode,
 ) ([]policyHit, []queueNode) {
-	if int(cur) >= len(snap.Names) {
-		return grants, queue
-	}
 	for _, edge := range snap.outSlice(cur) {
 		if edge.ExpiresAt != 0 && now >= edge.ExpiresAt {
 			continue
@@ -628,9 +630,6 @@ func stepSkeletonCheckPass(
 	visited *epochSet,
 	queue []queueNode,
 ) (bool, []queueNode) {
-	if int(cur) >= len(snap.Names) {
-		return false, queue
-	}
 	for _, edge := range snap.outSlice(cur) {
 		if !isActivePass(edge.Kind, edge.ExpiresAt, now) {
 			continue
@@ -797,19 +796,17 @@ func stepBatchPass(
 	seen *maskTable,
 	queue []batchNode,
 ) []batchNode {
-	if int(cur) < len(snap.Names) {
-		for _, edge := range snap.outSlice(cur) {
-			if edge.Kind != EdgePass || (edge.ExpiresAt != 0 && now >= edge.ExpiresAt) {
-				continue
-			}
-			m, queue = applyBatchHit(edge.Peer, m, nextDepth, bc, seen, queue)
-			if m == 0 {
-				return queue
-			}
+	for _, edge := range snap.outSlice(cur) {
+		if !isActivePass(edge.Kind, edge.ExpiresAt, now) {
+			continue
+		}
+		m, queue = applyBatchHit(edge.Peer, m, nextDepth, bc, seen, queue)
+		if m == 0 {
+			return queue
 		}
 	}
 	for _, oe := range ov.extraOut(cur) {
-		if oe.kind != EdgePass || (oe.expiresAt != 0 && now >= oe.expiresAt) {
+		if !isActivePass(oe.kind, oe.expiresAt, now) {
 			continue
 		}
 		m, queue = applyBatchHit(oe.peer, m, nextDepth, bc, seen, queue)
@@ -908,11 +905,9 @@ func stepScopePass(
 
 func collectActivePassPeers(snap *Graph, ov *overlay, cur nodeID, now int64, visited *epochSet) []nodeID {
 	var peers []nodeID
-	if int(cur) < len(snap.Names) {
-		for _, edge := range snap.outSlice(cur) {
-			if isActivePass(edge.Kind, edge.ExpiresAt, now) && visited.mark(edge.Peer) {
-				peers = append(peers, edge.Peer)
-			}
+	for _, edge := range snap.outSlice(cur) {
+		if isActivePass(edge.Kind, edge.ExpiresAt, now) && visited.mark(edge.Peer) {
+			peers = append(peers, edge.Peer)
 		}
 	}
 	for _, oe := range ov.extraOut(cur) {
@@ -1030,9 +1025,6 @@ func appendTargetRawScopes(snap *Graph, collected [][]string, hitIdxs []int, pId
 func finalizeTargetScopes(raw []string) []string {
 	scopes := pruneRedundantScopes(raw)
 	slices.Sort(scopes)
-	if scopes == nil {
-		return []string{}
-	}
 	return scopes
 }
 
@@ -1094,12 +1086,19 @@ func (e *Engine) returnMaskTable(m *maskTable) {
 	e.maskPool.Put(m)
 }
 
-func validateCheckReq(serviceID string, req CheckReq) error {
+func validateActorReq(serviceID, actor string) error {
 	if serviceID == "" || hasWhitespace(serviceID) {
 		return fmt.Errorf("%w: invalid service_id", ErrInvalidInput)
 	}
-	if !validEntity(req.Actor) {
-		return fmt.Errorf("%w: invalid actor %q", ErrInvalidInput, req.Actor)
+	if !validEntity(actor) {
+		return fmt.Errorf("%w: invalid actor %q", ErrInvalidInput, actor)
+	}
+	return nil
+}
+
+func validateCheckReq(serviceID string, req CheckReq) error {
+	if err := validateActorReq(serviceID, req.Actor); err != nil {
+		return err
 	}
 	if !validScope(req.Scope) {
 		return fmt.Errorf("%w: invalid scope %q", ErrInvalidInput, req.Scope)
@@ -1111,11 +1110,8 @@ func validateCheckReq(serviceID string, req CheckReq) error {
 }
 
 func validateBatchReq(serviceID string, req BatchReq) error {
-	if serviceID == "" || hasWhitespace(serviceID) {
-		return fmt.Errorf("%w: invalid service_id", ErrInvalidInput)
-	}
-	if !validEntity(req.Actor) {
-		return fmt.Errorf("%w: invalid actor %q", ErrInvalidInput, req.Actor)
+	if err := validateActorReq(serviceID, req.Actor); err != nil {
+		return err
 	}
 	for i, item := range req.Items {
 		if !validScope(item.Scope) {
@@ -1129,11 +1125,8 @@ func validateBatchReq(serviceID string, req BatchReq) error {
 }
 
 func validateScopeReq(serviceID string, req ScopeReq) error {
-	if serviceID == "" || hasWhitespace(serviceID) {
-		return fmt.Errorf("%w: invalid service_id", ErrInvalidInput)
-	}
-	if !validEntity(req.Actor) {
-		return fmt.Errorf("%w: invalid actor %q", ErrInvalidInput, req.Actor)
+	if err := validateActorReq(serviceID, req.Actor); err != nil {
+		return err
 	}
 	if !validScope(req.Scope) {
 		return fmt.Errorf("%w: invalid scope %q", ErrInvalidInput, req.Scope)
@@ -1150,11 +1143,8 @@ func validateScopeReq(serviceID string, req ScopeReq) error {
 }
 
 func validateScopesReq(serviceID string, req ScopesReq) error {
-	if serviceID == "" || hasWhitespace(serviceID) {
-		return fmt.Errorf("%w: invalid service_id", ErrInvalidInput)
-	}
-	if !validEntity(req.Actor) {
-		return fmt.Errorf("%w: invalid actor %q", ErrInvalidInput, req.Actor)
+	if err := validateActorReq(serviceID, req.Actor); err != nil {
+		return err
 	}
 	for i, target := range req.Targets {
 		if !validEntity(target) {

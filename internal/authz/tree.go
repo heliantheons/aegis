@@ -26,7 +26,7 @@ func newScopeTree() *ScopeTree {
 // 即使目标 scope 是未在 t_policy 中单独出现过的子路径，也能命中已登记的前缀或 '*'。
 func (t *ScopeTree) Mask(scope string) bitSet {
 	var mask bitSet
-	if t == nil || !validScope(scope) {
+	if !validScope(scope) {
 		return mask
 	}
 	if t.rootBit >= 0 {
@@ -39,9 +39,6 @@ func (t *ScopeTree) Mask(scope string) bitSet {
 	cur := t.root
 	for rest := scope; rest != ""; {
 		seg, next, hasSep := strings.Cut(rest, "/")
-		if cur.children == nil {
-			break
-		}
 		child := cur.children[seg]
 		if child == nil {
 			break
@@ -56,14 +53,6 @@ func (t *ScopeTree) Mask(scope string) bitSet {
 		rest = next
 	}
 	return mask
-}
-
-// Count 返回树中已分配的唯一 scope 位数量。
-func (t *ScopeTree) Count() int {
-	if t == nil {
-		return 0
-	}
-	return t.count
 }
 
 func (t *ScopeTree) insert(scope string) int {
@@ -115,7 +104,7 @@ func scopeCovers(granted, query string) bool {
 // pruneRedundantScopes 去除重复项及已被父前缀（或 '*'）覆盖的子路径。
 func pruneRedundantScopes(scopes []string) []string {
 	if len(scopes) == 0 {
-		return nil
+		return []string{}
 	}
 	seen := make(map[string]struct{}, len(scopes))
 	unique := make([]string, 0, len(scopes))

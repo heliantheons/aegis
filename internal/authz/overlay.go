@@ -91,11 +91,8 @@ func (o *overlay) lookup(name string) (nodeID, bool) {
 			return nodeID(base + i), true
 		}
 	}
-	if o.extraNodes != nil {
-		id, ok := o.extraNodes[name]
-		return id, ok
-	}
-	return 0, false
+	id, ok := o.extraNodes[name]
+	return id, ok
 }
 
 func (o *overlay) intern(name string) nodeID {
@@ -157,8 +154,5 @@ func (o *overlay) matchTargets(target, serviceRoot string) targetSet {
 }
 
 func (o *overlay) extraOut(id nodeID) []ovEdge {
-	if o.extraEdges == nil {
-		return nil
-	}
 	return o.extraEdges[id]
 }

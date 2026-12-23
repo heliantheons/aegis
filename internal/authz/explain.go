@@ -28,7 +28,7 @@ type explainState struct {
 // Explain 在线上同一份内存 Graph + userCache 上执行不剪枝的诊断遍历，
 // 直接返回全部命中路径（每条路径由原始 Edge 序列组成；不可达返回空切片 []）。
 func (e *Engine) Explain(ctx context.Context, serviceID string, req ExplainReq) ([][]Edge, error) {
-	if err := validateCheckReq(serviceID, CheckReq(req)); err != nil {
+	if err := validateCheckReq(serviceID, req); err != nil {
 		return nil, err
 	}
 	st, snap, err := e.getGraph(ctx, serviceID)
@@ -158,9 +158,6 @@ func (x *explainState) outEdgesPhase1(ctx context.Context, cur nodeID) ([]traceE
 }
 
 func (x *explainState) outSkeletonPhase1(cur nodeID, out []traceEdge) []traceEdge {
-	if int(cur) >= len(x.snap.Names) {
-		return out
-	}
 	edges := x.snap.outSlice(cur)
 	labels := x.snap.outLabels(cur)
 	for i, edge := range edges {
@@ -221,22 +218,20 @@ func (x *explainState) outOverlayPhase1(cur nodeID, out []traceEdge) []traceEdge
 
 func (x *explainState) outEdgesPhase2(cur nodeID) []traceEdge {
 	var out []traceEdge
-	if int(cur) < len(x.snap.Names) {
-		edges := x.snap.outSlice(cur)
-		labels := x.snap.outLabels(cur)
-		for i, edge := range edges {
-			if edge.Kind != EdgePass || x.isExpired(edge.ExpiresAt) {
-				continue
-			}
-			out = append(out, traceEdge{
-				peer:  edge.Peer,
-				kind:  EdgePass,
-				label: labels[i],
-			})
+	edges := x.snap.outSlice(cur)
+	labels := x.snap.outLabels(cur)
+	for i, edge := range edges {
+		if !isActivePass(edge.Kind, edge.ExpiresAt, x.now) {
+			continue
 		}
+		out = append(out, traceEdge{
+			peer:  edge.Peer,
+			kind:  EdgePass,
+			label: labels[i],
+		})
 	}
 	for _, oe := range x.ov.extraOut(cur) {
-		if oe.kind != EdgePass || x.isExpired(oe.expiresAt) {
+		if !isActivePass(oe.kind, oe.expiresAt, x.now) {
 			continue
 		}
 		out = append(out, traceEdge{
