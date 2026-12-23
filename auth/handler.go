@@ -22,6 +22,7 @@ import (
 	"github.com/heliantheons/aegis/internal/authenticator"
 	"github.com/heliantheons/aegis/internal/authenticator/idp"
 	"github.com/heliantheons/aegis/internal/authorize"
+	"github.com/heliantheons/aegis/internal/authz"
 	"github.com/heliantheons/aegis/internal/challenge"
 	"github.com/heliantheons/aegis/internal/events"
 	"github.com/heliantheons/aegis/internal/provision"
@@ -50,6 +51,7 @@ type Handler struct {
 	profileHandler  *profile.Handler
 	pool            *async.Pool
 	events          events.Publisher
+	authzEngine     *authz.Engine
 }
 
 // NewHandler 创建认证处理器

@@ -1,0 +1,260 @@
+package authz
+
+import (
+	"context"
+	"slices"
+)
+
+type traceEdge struct {
+	peer      nodeID
+	kind      EdgeKind
+	policyIdx uint32
+	label     string
+}
+
+type explainState struct {
+	engine      *Engine
+	st          *serviceState
+	snap        *Graph
+	ov          *overlay
+	mask        bitSet
+	target      string
+	wildType    string
+	serviceRoot string
+	now         int64
+	paths       [][]Edge
+}
+
+// Explain 在线上同一份内存 Graph + userCache 上执行不剪枝的诊断遍历，
+// 直接返回全部命中路径（每条路径由原始 Edge 序列组成；不可达返回空切片 []）。
+func (e *Engine) Explain(ctx context.Context, serviceID string, req ExplainReq) ([][]Edge, error) {
+	if err := validateCheckReq(serviceID, req); err != nil {
+		return nil, err
+	}
+	st, snap, err := e.getGraph(ctx, serviceID)
+	if err != nil {
+		return nil, err
+	}
+	now := e.now().Unix()
+
+	mask := snap.Scopes.Mask(req.Scope)
+	if mask.isZero() {
+		return [][]Edge{}, nil
+	}
+
+	var ov overlay
+	ov.init(snap, req.Edges)
+	startID, ok := ov.lookup(req.Actor)
+	if !ok {
+		if !isUserEntity(req.Actor) {
+			return [][]Edge{}, nil
+		}
+		startID = ov.intern(req.Actor)
+	}
+
+	ex := &explainState{
+		engine:      e,
+		st:          st,
+		snap:        snap,
+		ov:          &ov,
+		mask:        mask,
+		target:      req.Target,
+		wildType:    typeWildcard(req.Target),
+		serviceRoot: snap.ServiceRoot,
+		now:         now,
+		paths:       [][]Edge{},
+	}
+
+	inPath := make(map[nodeID]bool, 8)
+	inPath[startID] = true
+	if err := ex.dfsPhase1(ctx, startID, nil, inPath); err != nil {
+		return nil, err
+	}
+	return ex.paths, nil
+}
+
+func (x *explainState) dfsPhase1(ctx context.Context, cur nodeID, hops []Edge, inPath map[nodeID]bool) error {
+	if len(x.paths) >= defaultMaxPaths || len(hops) >= x.engine.maxDepth {
+		return nil
+	}
+
+	edges, err := x.outEdgesPhase1(ctx, cur)
+	if err != nil {
+		return err
+	}
+	curName := x.ov.name(cur)
+
+	for _, te := range edges {
+		if len(x.paths) >= defaultMaxPaths {
+			return nil
+		}
+		hop := Edge{
+			Entity:   curName,
+			Relation: te.label,
+			Target:   x.ov.name(te.peer),
+		}
+		switch te.kind {
+		case EdgeLink:
+			if inPath[te.peer] {
+				continue
+			}
+			inPath[te.peer] = true
+			if err := x.dfsPhase1(ctx, te.peer, append(hops, hop), inPath); err != nil {
+				return err
+			}
+			delete(inPath, te.peer)
+		case EdgePolicy:
+			if !x.snap.Policies[te.policyIdx].intersects(x.mask) {
+				continue
+			}
+			p2Path := make(map[nodeID]bool, 8)
+			p2Path[te.peer] = true
+			x.dfsPhase2(te.peer, append(hops, hop), p2Path)
+		case EdgePass:
+			// 相位 1 忽略 '*'
+		}
+	}
+	return nil
+}
+
+func (x *explainState) dfsPhase2(cur nodeID, hops []Edge, inPath map[nodeID]bool) {
+	if len(x.paths) >= defaultMaxPaths {
+		return
+	}
+
+	curName := x.ov.name(cur)
+	if x.matchesTarget(curName) {
+		x.paths = append(x.paths, slices.Clone(hops))
+	}
+	if len(hops) >= x.engine.maxDepth {
+		return
+	}
+
+	for _, te := range x.outEdgesPhase2(cur) {
+		if len(x.paths) >= defaultMaxPaths {
+			return
+		}
+		if inPath[te.peer] {
+			continue
+		}
+		hop := Edge{
+			Entity:   curName,
+			Relation: te.label,
+			Target:   x.ov.name(te.peer),
+		}
+		inPath[te.peer] = true
+		x.dfsPhase2(te.peer, append(hops, hop), inPath)
+		delete(inPath, te.peer)
+	}
+}
+
+func (x *explainState) outEdgesPhase1(ctx context.Context, cur nodeID) ([]traceEdge, error) {
+	out := x.outSkeletonPhase1(cur, nil)
+	out, err := x.outUserPhase1(ctx, cur, out)
+	if err != nil {
+		return nil, err
+	}
+	return x.outOverlayPhase1(cur, out), nil
+}
+
+func (x *explainState) outSkeletonPhase1(cur nodeID, out []traceEdge) []traceEdge {
+	edges := x.snap.outSlice(cur)
+	labels := x.snap.outLabels(cur)
+	for i, edge := range edges {
+		if edge.Kind == EdgePass || x.isExpired(edge.ExpiresAt) {
+			continue
+		}
+		out = append(out, traceEdge{
+			peer:      edge.Peer,
+			kind:      edge.Kind,
+			policyIdx: edge.PolicyIdx,
+			label:     labels[i],
+		})
+	}
+	return out
+}
+
+func (x *explainState) outUserPhase1(ctx context.Context, cur nodeID, out []traceEdge) ([]traceEdge, error) {
+	name := x.ov.name(cur)
+	if !isUserEntity(name) {
+		return out, nil
+	}
+	uEdges, err := x.st.users.getOrLoad(ctx, x.snap.ServiceID, name, x.engine.loader)
+	if err != nil {
+		return nil, err
+	}
+	for _, ue := range uEdges {
+		if ue.Kind == EdgePass || x.isExpired(ue.ExpiresAt) {
+			continue
+		}
+		pIdx, ok := x.lookupUserPolicy(ue)
+		if !ok {
+			continue
+		}
+		out = append(out, traceEdge{
+			peer:      x.ov.intern(ue.Target),
+			kind:      ue.Kind,
+			policyIdx: pIdx,
+			label:     ue.Relation,
+		})
+	}
+	return out, nil
+}
+
+func (x *explainState) outOverlayPhase1(cur nodeID, out []traceEdge) []traceEdge {
+	for _, oe := range x.ov.extraOut(cur) {
+		if oe.kind == EdgePass || x.isExpired(oe.expiresAt) {
+			continue
+		}
+		out = append(out, traceEdge{
+			peer:      oe.peer,
+			kind:      oe.kind,
+			policyIdx: oe.policyIdx,
+			label:     oe.label,
+		})
+	}
+	return out
+}
+
+func (x *explainState) outEdgesPhase2(cur nodeID) []traceEdge {
+	var out []traceEdge
+	edges := x.snap.outSlice(cur)
+	labels := x.snap.outLabels(cur)
+	for i, edge := range edges {
+		if !isActivePass(edge.Kind, edge.ExpiresAt, x.now) {
+			continue
+		}
+		out = append(out, traceEdge{
+			peer:  edge.Peer,
+			kind:  EdgePass,
+			label: labels[i],
+		})
+	}
+	for _, oe := range x.ov.extraOut(cur) {
+		if !isActivePass(oe.kind, oe.expiresAt, x.now) {
+			continue
+		}
+		out = append(out, traceEdge{
+			peer:  oe.peer,
+			kind:  EdgePass,
+			label: oe.label,
+		})
+	}
+	return out
+}
+
+func (x *explainState) lookupUserPolicy(ue cachedEdge) (uint32, bool) {
+	if ue.Kind != EdgePolicy {
+		return 0, true
+	}
+	idx, ok := x.snap.PolicyByName[ue.PolicyName]
+	return idx, ok
+}
+
+func (x *explainState) isExpired(expiresAt int64) bool {
+	return expiresAt != 0 && x.now >= expiresAt
+}
+
+func (x *explainState) matchesTarget(name string) bool {
+	return name == x.target || (name == x.wildType && x.wildType != "") || name == x.serviceRoot
+}

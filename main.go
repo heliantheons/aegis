@@ -181,6 +181,23 @@ func registerAuthRoutes(api *gin.RouterGroup, aegisHandler *auth.Handler, corsOp
 	}
 	api.GET("/idps/:connection/callback", middleware.NoStore, middleware.NoReferrer, aegisHandler.OAuthCallback)
 	api.POST("/check", middleware.NoStore, aegisHandler.Check)
+	authzGroup := api.Group("/authz", middleware.NoStore)
+	authzGroup.POST("/check", aegisHandler.AuthzCheck)
+	authzGroup.POST("/batch-check", aegisHandler.AuthzBatchCheck)
+	authzGroup.POST("/scope", aegisHandler.AuthzScope)
+	authzGroup.POST("/explain", aegisHandler.AuthzExplain)
+
+	selfAuthzCORS := middleware.CORSOptions{
+		ResolveOrigin: middleware.AnyOrigin,
+		AllowMethods:  []string{"POST", "OPTIONS"},
+	}
+	selfAuthz := api.Group("/authz/self", middleware.Preflight(selfAuthzCORS), middleware.CORS(selfAuthzCORS), middleware.NoStore)
+	for _, path := range []string{"/check", "/batch-check", "/scopes"} {
+		selfAuthz.OPTIONS(path)
+	}
+	selfAuthz.POST("/check", aegisHandler.AuthzSelfCheck)
+	selfAuthz.POST("/batch-check", aegisHandler.AuthzSelfBatchCheck)
+	selfAuthz.POST("/scopes", aegisHandler.AuthzSelfScopes)
 }
 
 func registerAccountRoutes(api *gin.RouterGroup, aegisHandler *auth.Handler, audience string) error {
