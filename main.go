@@ -19,6 +19,7 @@ import (
 	hermesrpc "github.com/heliantheons/aegis/rpc/hermes"
 	"github.com/heliantheons/common/config"
 	"github.com/heliantheons/common/logger"
+	commonnacos "github.com/heliantheons/common/nacos"
 	"github.com/heliantheons/common/observability"
 	pkgredis "github.com/heliantheons/common/redis"
 )
@@ -32,6 +33,28 @@ func main() {
 	})
 	defer logger.Sync()
 	defer initTracing()()
+
+	if nacosCfg, enabled := aegisconfig.GetNacosConfig(); enabled {
+		nacosClient, err := commonnacos.New(nacosCfg, nil)
+		if err != nil {
+			logger.Fatalf("初始化 Nacos 配置客户端失败: %v", err)
+		}
+		defer nacosClient.Close()
+		aegisconfig.Cfg().OnChange(func(changes []config.Change) {
+			keys := make([]string, 0, len(changes))
+			for _, change := range changes {
+				keys = append(keys, change.Key)
+			}
+			logger.Infof("Nacos 配置热更新生效: %v", keys)
+		})
+		if err := nacosClient.Bind(context.Background(), func(format string, content []byte) error {
+			_, applyErr := aegisconfig.Cfg().ApplyOverlay(format, content)
+			return applyErr
+		}); err != nil {
+			logger.Warnf("Nacos 初始配置同步降级，继续使用本地配置并保持监听: %v", err)
+		}
+	}
+
 	if err := aegisconfig.Validate(); err != nil {
 		logger.Fatalf("Aegis 配置校验失败: %v", err)
 	}
