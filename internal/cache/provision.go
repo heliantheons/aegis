@@ -418,7 +418,7 @@ func DeriveDomainKeys(raw *models.DomainWithKey) (*DomainWithKey, error) {
 }
 
 func DeriveServiceKeys(raw *models.ServiceWithKey) (*ServiceWithKey, error) {
-	keys, err := deriveEncryptionKeys(raw.Keys)
+	keys, err := deriveKeys(raw.Keys)
 	if err != nil {
 		return nil, err
 	}

@@ -31,7 +31,8 @@ type Service struct {
 	domainSigners     map[string]*Signer
 	serviceEncryptors map[string]*Encryptor
 	domainDecryptors  map[string]*pkgtoken.Decryptor // audience → Decryptor (signKey=domain, encryptKey=service)
-	appDecryptor      *pkgtoken.Decryptor            // CT 专用（signKey=app, 只验签, encryptKey=nil）
+	appDecryptor      *pkgtoken.Decryptor            // 应用 CAT 专用（signKey=app, 只验签, encryptKey=nil）
+	serviceDecryptor  *pkgtoken.Decryptor            // 服务 CT 专用（signKey=service, 只验签, encryptKey=nil）
 	mu                sync.RWMutex
 
 	oidcOnce   sync.Once
@@ -64,6 +65,53 @@ func NewService(
 
 func (s *Service) GetIssuer() string {
 	return s.issuer
+}
+
+// SetServiceVerifyProvider 配置服务级 CT 验签公钥提供器（owner_type = service）。
+func (s *Service) SetServiceVerifyProvider(provider key.Provider) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if provider == nil {
+		s.serviceDecryptor = nil
+		return
+	}
+	s.serviceDecryptor = pkgtoken.NewDecryptor("", nil, provider)
+}
+
+// VerifyServiceClientToken 使用服务公钥验证后端服务签发的 CT（与 OAuth 应用 CAT 严格隔离）。
+func (s *Service) VerifyServiceClientToken(ctx context.Context, tokenString string) (*ClientToken, error) {
+	pasetoToken, err := tokendef.UnsafeParse(tokenString)
+	if err != nil {
+		return nil, fmt.Errorf("parse token: %w", err)
+	}
+	if tokendef.DetectType(pasetoToken) != tokendef.TokenTypeCT {
+		return nil, errors.New("expected CT token")
+	}
+	serviceID, err := tokendef.GetClientID(pasetoToken)
+	if err != nil {
+		return nil, fmt.Errorf("get client_id: %w", err)
+	}
+
+	s.mu.RLock()
+	decryptor := s.serviceDecryptor
+	s.mu.RUnlock()
+	if decryptor == nil {
+		return nil, errors.New("service verify provider is not configured")
+	}
+
+	verified, err := decryptor.Verifier(serviceID).Verify(ctx, tokenString)
+	if err != nil {
+		return nil, fmt.Errorf("verify service signature: %w", err)
+	}
+	t, err := tokendef.ParseToken(verified, tokendef.TokenTypeCT)
+	if err != nil {
+		return nil, fmt.Errorf("parse token: %w", err)
+	}
+	claims, ok := t.(*ClientToken)
+	if !ok {
+		return nil, errors.New("expected CT token")
+	}
+	return claims, nil
 }
 
 // ============= Issue =============

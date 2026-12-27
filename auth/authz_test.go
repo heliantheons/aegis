@@ -70,8 +70,9 @@ func postJSONWithBearer(t *testing.T, r *gin.Engine, path, tokenStr string, body
 
 func TestAuthzHTTPEndpoints(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	h, appSeed, _ := newClientCredsHandler(t)
-	ct := issueTestCT(t, "chaos", appSeed)
+	h, _, _ := newClientCredsHandler(t)
+	svcSeed := bytes.Repeat([]byte{0x33}, 48)
+	ct := issueTestCT(t, "chaos", svcSeed)
 
 	r := gin.New()
 	r.POST("/api/authz/check", h.AuthzCheck)
@@ -281,6 +282,102 @@ func TestAuthzHTTPEndpoints(t *testing.T) {
 		})
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("invalid input status = %d, want %d", rec.Code, http.StatusBadRequest)
+		}
+	})
+}
+
+func TestCheckEndpointWithServiceCT(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	h, appSeed, _ := newClientCredsHandler(t)
+	svcSeed := bytes.Repeat([]byte{0x33}, 48)
+	svcCT := issueTestCT(t, "chaos", svcSeed)
+	appCT := issueTestCT(t, "chaos", appSeed)
+
+	r := gin.New()
+	r.POST("/api/check", h.Check)
+
+	t.Run("singular relation allowed via service CT", func(t *testing.T) {
+		rec := postJSONWithBearer(t, r, "/api/check", svcCT, map[string]any{
+			"subject_type": "user",
+			"subject_id":   "u-admin",
+			"relation":     "admin",
+			"object_type":  "service",
+			"object_id":    "chaos",
+		})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+		}
+		var resp CheckResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if !resp.Allowed || !resp.Results["admin"] {
+			t.Fatalf("resp = %+v, want allowed=true and results[admin]=true", resp)
+		}
+	})
+
+	t.Run("singular relation denied for non-admin user", func(t *testing.T) {
+		rec := postJSONWithBearer(t, r, "/api/check", svcCT, map[string]any{
+			"subject_type": "user",
+			"subject_id":   "u-guest",
+			"relation":     "admin",
+			"object_type":  "service",
+			"object_id":    "chaos",
+		})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+		}
+		var resp CheckResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if resp.Allowed || resp.Results["admin"] {
+			t.Fatalf("resp = %+v, want allowed=false", resp)
+		}
+	})
+
+	t.Run("plural relations remains backward compatible", func(t *testing.T) {
+		rec := postJSONWithBearer(t, r, "/api/check", svcCT, map[string]any{
+			"subject_type": "user",
+			"subject_id":   "u-admin",
+			"relations":    []string{"admin", "editor"},
+			"object_type":  "service",
+			"object_id":    "chaos",
+		})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+		}
+		var resp CheckResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if !resp.Results["admin"] || resp.Results["editor"] {
+			t.Fatalf("results = %+v, want admin=true editor=false", resp.Results)
+		}
+	})
+
+	t.Run("rejects application CT on service check endpoint", func(t *testing.T) {
+		rec := postJSONWithBearer(t, r, "/api/check", appCT, map[string]any{
+			"subject_type": "user",
+			"subject_id":   "u-admin",
+			"relation":     "admin",
+			"object_type":  "service",
+			"object_id":    "chaos",
+		})
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
+		}
+	})
+
+	t.Run("rejects request missing both relation and relations", func(t *testing.T) {
+		rec := postJSONWithBearer(t, r, "/api/check", svcCT, map[string]any{
+			"subject_type": "user",
+			"subject_id":   "u-admin",
+			"object_type":  "service",
+			"object_id":    "chaos",
+		})
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want %d", rec.Code, http.StatusBadRequest)
 		}
 	})
 }

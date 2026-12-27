@@ -113,6 +113,28 @@ func (s *clientCredsHermesConn) Invoke(_ context.Context, method string, args, r
 			keys.Keys = [][]byte{s.svcSeed}
 		}
 		return nil
+	case strings.HasSuffix(method, "/FindRelationships"):
+		req, ok := args.(*hermesv1.FindRelationshipsRequest)
+		if !ok {
+			return fmt.Errorf("unexpected args %T", args)
+		}
+		relResp, ok := reply.(*hermesv1.Relationships)
+		if !ok {
+			return fmt.Errorf("unexpected reply %T", reply)
+		}
+		if req.ServiceId == "chaos" && req.SubjectType == "user" && req.SubjectId == "u-admin" {
+			relResp.Items = []*hermesv1.Relationship{
+				{
+					ServiceId:   "chaos",
+					SubjectType: "user",
+					SubjectId:   "u-admin",
+					Relation:    "admin",
+					ObjectType:  "*",
+					ObjectId:    "*",
+				},
+			}
+		}
+		return nil
 	default:
 		return fmt.Errorf("unexpected RPC %s", method)
 	}
@@ -188,8 +210,20 @@ func newClientCredsHandler(t *testing.T) (*Handler, []byte, []byte) {
 		}
 		return out, nil
 	})
+	svcVerify := key.MultiOf(func(ctx context.Context, serviceID string) ([][]byte, error) {
+		svc, err := cm.GetService(ctx, serviceID)
+		if err != nil {
+			return nil, err
+		}
+		out := make([][]byte, len(svc.Keys.Keys))
+		for i, k := range svc.Keys.Keys {
+			out[i] = k.PublicKey
+		}
+		return out, nil
+	})
 
 	tokenSvc := token.NewService(cm, domainSign, domainVerify, svcKey, appVerify, nil)
+	tokenSvc.SetServiceVerifyProvider(svcVerify)
 	authSvc := authorize.NewService(cm, hermesClient, nil, tokenSvc, time.Minute)
 	h := &Handler{
 		provisionSvc: provision.NewService(cm),

@@ -236,9 +236,9 @@ func (h *Handler) AuthzSelfScopes(c *gin.Context) {
 // ==================== 内部鉴权与错误统一处理 ====================
 
 func (h *Handler) requireAuthzService(c *gin.Context) (string, bool) {
-	ct, err := h.clientTokenFromRequest(c)
+	ct, err := h.serviceClientTokenFromRequest(c)
 	if err != nil {
-		logger.Debugf("[Authz] verify CT failed: %v", err)
+		logger.Debugf("[Authz] verify service CT failed: %v", err)
 		h.authzError(c, autherrors.NewInvalidToken("invalid CT"))
 		return "", false
 	}
