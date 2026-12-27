@@ -390,21 +390,6 @@ func deriveSigningKeys(seeds [][]byte) (*Keys, error) {
 	return &Keys{Main: all[0], Keys: all}, nil
 }
 
-func deriveEncryptionKeys(seeds [][]byte) (*Keys, error) {
-	if len(seeds) == 0 {
-		return nil, nil
-	}
-	all := make([]Key, 0, len(seeds))
-	for i, s := range seeds {
-		k, err := deriveEncryptionKey(s)
-		if err != nil {
-			return nil, fmt.Errorf("derive encryption key[%d]: %w", i, err)
-		}
-		all = append(all, k)
-	}
-	return &Keys{Main: all[0], Keys: all}, nil
-}
-
 func DeriveDomainKeys(raw *models.DomainWithKey) (*DomainWithKey, error) {
 	keys, err := deriveSigningKeys(raw.Keys)
 	if err != nil {
