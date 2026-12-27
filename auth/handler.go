@@ -573,9 +573,9 @@ func (h *Handler) Token(c *gin.Context) {
 func (h *Handler) Check(c *gin.Context) {
 	ctx := c.Request.Context()
 
-	catClaims, err := h.clientTokenFromRequest(c)
+	catClaims, err := h.serviceClientTokenFromRequest(c)
 	if err != nil {
-		logger.Debugf("[Handler] verify CT failed: %v", err)
+		logger.Debugf("[Handler] verify service CT failed: %v", err)
 		c.JSON(http.StatusUnauthorized, CheckResponse{
 			Error:   "unauthorized",
 			Message: "invalid CT",
@@ -590,6 +590,16 @@ func (h *Handler) Check(c *gin.Context) {
 		return
 	}
 
+	singleRelation := strings.TrimSpace(req.Relation)
+	relations := req.Relations
+	if len(relations) == 0 {
+		if singleRelation == "" {
+			h.errorResponse(c, autherrors.NewInvalidRequest("relation or relations is required"))
+			return
+		}
+		relations = []string{singleRelation}
+	}
+
 	serviceID := catClaims.ClientID()
 
 	objectType := req.ObjectType
@@ -601,7 +611,7 @@ func (h *Handler) Check(c *gin.Context) {
 		objectID = "*"
 	}
 
-	results, err := h.authorizeSvc.CheckRelations(ctx, serviceID, req.SubjectID, req.Relations, objectType, objectID)
+	results, err := h.authorizeSvc.CheckRelations(ctx, serviceID, req.SubjectID, relations, objectType, objectID)
 	if err != nil {
 		logger.Warnf("[Handler] check relation failed: %v", err)
 		c.JSON(http.StatusInternalServerError, CheckResponse{
@@ -611,9 +621,14 @@ func (h *Handler) Check(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, CheckResponse{
+	resp := CheckResponse{
 		Results: results,
-	})
+	}
+	if singleRelation != "" && len(req.Relations) == 0 {
+		resp.Allowed = results[singleRelation]
+	}
+
+	c.JSON(http.StatusOK, resp)
 }
 
 // --- 登出与撤销 ---
@@ -730,6 +745,14 @@ func (h *Handler) consumeOAuthCallbackTransaction(ctx context.Context, connectio
 		return nil, autherrors.NewInvalidRequest("oauth transaction mismatch")
 	}
 	return transaction, nil
+}
+
+func (h *Handler) serviceClientTokenFromRequest(c *gin.Context) (*pkgtoken.ClientToken, error) {
+	tokenStr := bearerToken(c.GetHeader(HeaderAuthorization))
+	if tokenStr == "" {
+		return nil, errors.New("missing client token")
+	}
+	return h.tokenSvc.VerifyServiceClientToken(c.Request.Context(), tokenStr)
 }
 
 func (h *Handler) clientTokenFromRequest(c *gin.Context) (*pkgtoken.ClientToken, error) {

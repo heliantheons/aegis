@@ -60,8 +60,9 @@ func initializeAegis(hermesClient *hermes.Client, cacheManager *cache.Manager) (
 		return nil, err
 	}
 
-	domainSign, domainVerify, serviceKey, appVerify := initKeyProviders(cacheManager)
+	domainSign, domainVerify, serviceKey, appVerify, serviceVerify := initKeyProviders(cacheManager)
 	tokenSvc := token.NewService(cacheManager, domainSign, domainVerify, serviceKey, appVerify, pool)
+	tokenSvc.SetServiceVerifyProvider(serviceVerify)
 	logger.Info("[Auth] Token Service 初始化完成")
 
 	emailSender, err := initMailSender()
@@ -155,7 +156,7 @@ func domainKeyProvider(cm *cache.Manager, ssoID string, sel keySelector) key.Mul
 	}
 }
 
-func initKeyProviders(cm *cache.Manager) (key.MultiOf, key.MultiOf, key.MultiOf, key.MultiOf) {
+func initKeyProviders(cm *cache.Manager) (key.MultiOf, key.MultiOf, key.MultiOf, key.MultiOf, key.MultiOf) {
 	domainSign := domainKeyProvider(cm, token.SSOClientID, selectPrivateKey)
 	domainVerify := domainKeyProvider(cm, token.SSOClientID, selectPublicKey)
 
@@ -182,7 +183,15 @@ func initKeyProviders(cm *cache.Manager) (key.MultiOf, key.MultiOf, key.MultiOf,
 		return extractKeys(app.Keys.Keys, selectPublicKey), nil
 	})
 
-	return domainSign, domainVerify, serviceKey, appVerify
+	serviceVerify := key.MultiOf(func(ctx context.Context, serviceID string) ([][]byte, error) {
+		svc, err := cm.GetService(ctx, serviceID)
+		if err != nil {
+			return nil, fmt.Errorf("get service: %w", err)
+		}
+		return extractKeys(svc.Keys.Keys, selectPublicKey), nil
+	})
+
+	return domainSign, domainVerify, serviceKey, appVerify, serviceVerify
 }
 
 // initProviders 初始化底层认证能力（WebAuthn、Captcha）

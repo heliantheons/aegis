@@ -113,7 +113,7 @@ func TestUnifiedSSOAndSATKeyRouting(t *testing.T) {
 	hermesClient := hermes.New(conn)
 	cm := cache.NewManager(hermesClient, nil)
 	t.Cleanup(cm.Close)
-	domainSign, domainVerify, serviceKey, appVerify := initKeyProviders(cm)
+	domainSign, domainVerify, serviceKey, appVerify, _ := initKeyProviders(cm)
 
 	for _, order := range []string{"SSO first", "SAT first"} {
 		t.Run(order, func(t *testing.T) {
