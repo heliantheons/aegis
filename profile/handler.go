@@ -17,6 +17,7 @@ import (
 	"github.com/heliantheons/aegis-go/utilities/client"
 	tokendef "github.com/heliantheons/aegis-go/utilities/token"
 	"github.com/heliantheons/aegis/errors"
+	"github.com/heliantheons/aegis/internal/authenticator/idp"
 	"github.com/heliantheons/aegis/internal/mfa"
 	"github.com/heliantheons/aegis/internal/opaque"
 	"github.com/heliantheons/aegis/models"
@@ -177,12 +178,15 @@ func (h *Handler) ListIdentities(c *gin.Context) {
 		return
 	}
 
-	resp := make([]IdentityResponse, len(identities))
-	for i, id := range identities {
-		resp[i] = IdentityResponse{
+	resp := make([]IdentityResponse, 0, len(identities))
+	for _, id := range identities {
+		if id.IDP == idp.TypeGlobal {
+			continue
+		}
+		resp = append(resp, IdentityResponse{
 			IDP:       id.IDP,
 			CreatedAt: id.CreatedAt.Format("2006-01-02T15:04:05Z"),
-		}
+		})
 	}
 
 	c.JSON(http.StatusOK, gin.H{"identities": resp})
