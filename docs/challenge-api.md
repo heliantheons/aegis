@@ -304,7 +304,7 @@ Response（验证失败次数达到阈值，重新触发前置条件）：
 - **Delegate 登录**：作为 `POST /api/login` 的 `proof` 字段
 - **MFA 加固**：作为 MFA 流程中的验证凭证
 - **密码设置/重置**：通过 `X-Challenge-Token` 请求头提交至 `POST /api/password`（`type = "reset_password"`）
-- **绑定/更换联系方式**：搭配 Iris Bearer Token，通过 `X-Challenge-Token` 请求头提交至 `PUT /api/email`（`type = "bind_email"`）或 `PUT /api/phone`（`type = "bind_phone"`），服务端原子消费 token 并将经过校验的 `sub` 写入当前用户（`PATCH /api/profile` 仅接受 `nickname`/`picture` 等非敏感资料；解绑手机号走 `DELETE /api/phone`）
+- **绑定/更换联系方式**：搭配 Iris Bearer Token，通过 `X-Challenge-Token` 请求头提交至 `PUT /api/email`（`type = "bind_email"`，同步置 `email_verified = true`）或 `PUT /api/phone`（`type = "bind_phone"`），服务端原子消费 token 并将经过校验的 `sub` 写入当前用户（`PATCH /api/profile` 仅接受 `nickname`/`picture` 等非敏感资料；解绑手机号走 `DELETE /api/phone`）
 
 ### Token Claims
 

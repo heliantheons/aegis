@@ -160,7 +160,7 @@ func (h *Handler) UpdateProfile(c *gin.Context) {
 }
 
 // UpdateEmail PUT /api/email
-// 校验并一次性消费 X-Challenge-Token（type=bind_email），将凭证证明的邮箱写入当前用户。
+// 校验并一次性消费 X-Challenge-Token（type=bind_email），将凭证证明的邮箱写入当前用户并标记 email_verified=true。
 func (h *Handler) UpdateEmail(c *gin.Context) {
 	ctx := c.Request.Context()
 	openid := guard.OpenID(ctx)
@@ -187,7 +187,7 @@ func (h *Handler) UpdateEmail(c *gin.Context) {
 		return
 	}
 
-	if err := h.hermes.PatchUser(ctx, openid, map[string]any{"email": email}); err != nil {
+	if err := h.hermes.PatchUser(ctx, openid, map[string]any{"email": email, "email_verified": true}); err != nil {
 		if errs.IsKind(err, errs.KindConflict) {
 			h.writeError(c, errs.Conflict("email is already bound to another account"))
 			return

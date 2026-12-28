@@ -494,6 +494,7 @@ type PatchUserRequest struct {
 	PasswordHash  *string                `protobuf:"bytes,6,opt,name=password_hash,json=passwordHash,proto3,oneof" json:"password_hash,omitempty"`
 	LastLoginAt   *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=last_login_at,json=lastLoginAt,proto3,oneof" json:"last_login_at,omitempty"`
 	Phone         *string                `protobuf:"bytes,8,opt,name=phone,proto3,oneof" json:"phone,omitempty"`
+	EmailVerified *bool                  `protobuf:"varint,9,opt,name=email_verified,json=emailVerified,proto3,oneof" json:"email_verified,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -582,6 +583,13 @@ func (x *PatchUserRequest) GetPhone() string {
 		return *x.Phone
 	}
 	return ""
+}
+
+func (x *PatchUserRequest) GetEmailVerified() bool {
+	if x != nil && x.EmailVerified != nil {
+		return *x.EmailVerified
+	}
+	return false
 }
 
 type UserIdentity struct {
@@ -1986,7 +1994,7 @@ const file_v1_user_proto_rawDesc = "" +
 	"\x06_phoneB\n" +
 	"\n" +
 	"\b_pictureB\v\n" +
-	"\t_raw_data\"\x88\x03\n" +
+	"\t_raw_data\"\xc7\x03\n" +
 	"\x10PatchUserRequest\x12\x16\n" +
 	"\x06openid\x18\x01 \x01(\tR\x06openid\x12\x1f\n" +
 	"\bnickname\x18\x02 \x01(\tH\x00R\bnickname\x88\x01\x01\x12\x1d\n" +
@@ -1995,7 +2003,8 @@ const file_v1_user_proto_rawDesc = "" +
 	"\x06status\x18\x05 \x01(\x05H\x03R\x06status\x88\x01\x01\x12(\n" +
 	"\rpassword_hash\x18\x06 \x01(\tH\x04R\fpasswordHash\x88\x01\x01\x12C\n" +
 	"\rlast_login_at\x18\a \x01(\v2\x1a.google.protobuf.TimestampH\x05R\vlastLoginAt\x88\x01\x01\x12\x19\n" +
-	"\x05phone\x18\b \x01(\tH\x06R\x05phone\x88\x01\x01B\v\n" +
+	"\x05phone\x18\b \x01(\tH\x06R\x05phone\x88\x01\x01\x12*\n" +
+	"\x0eemail_verified\x18\t \x01(\bH\aR\remailVerified\x88\x01\x01B\v\n" +
 	"\t_nicknameB\n" +
 	"\n" +
 	"\b_pictureB\b\n" +
@@ -2003,7 +2012,8 @@ const file_v1_user_proto_rawDesc = "" +
 	"\a_statusB\x10\n" +
 	"\x0e_password_hashB\x10\n" +
 	"\x0e_last_login_atB\b\n" +
-	"\x06_phone\"\x9e\x02\n" +
+	"\x06_phoneB\x11\n" +
+	"\x0f_email_verified\"\x9e\x02\n" +
 	"\fUserIdentity\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\rR\x02id\x12\x16\n" +
 	"\x06domain\x18\x02 \x01(\tR\x06domain\x12\x16\n" +

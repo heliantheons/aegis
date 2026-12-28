@@ -119,6 +119,9 @@ func (f *fakeHermesConn) Invoke(_ context.Context, method string, args, reply an
 			e := *req.Email
 			u.Email = &e
 		}
+		if req.EmailVerified != nil {
+			u.EmailVerified = *req.EmailVerified
+		}
 		if req.Phone != nil {
 			if *req.Phone == "" {
 				delete(f.phones, u.Openid)
@@ -643,8 +646,8 @@ func TestUpdateEmailAndPhoneRequireVerifiedChallengeToken(t *testing.T) {
 	if err := json.Unmarshal(emailRec.Body.Bytes(), &emailProf); err != nil {
 		t.Fatal(err)
 	}
-	if emailProf.Email == nil || *emailProf.Email != "new@example.com" {
-		t.Fatalf("PUT /api/email returned email = %v, want new@example.com", emailProf.Email)
+	if emailProf.Email == nil || *emailProf.Email != "new@example.com" || !emailProf.EmailVerified {
+		t.Fatalf("PUT /api/email returned email=%v verified=%v, want new@example.com verified=true", emailProf.Email, emailProf.EmailVerified)
 	}
 
 	// Replaying the consumed email token must fail (422)
