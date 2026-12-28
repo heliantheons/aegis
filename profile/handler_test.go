@@ -33,6 +33,7 @@ import (
 type fakeHermesConn struct {
 	mu         sync.Mutex
 	users      map[string]*hermesv1.User
+	phones     map[string]string                   // openid -> decrypted phone
 	creds      map[string]*hermesv1.UserCredential // credential_id -> cred
 	identities map[string][]*hermesv1.UserIdentity
 }
@@ -40,6 +41,7 @@ type fakeHermesConn struct {
 func newFakeHermesConn(users ...*hermesv1.User) *fakeHermesConn {
 	store := &fakeHermesConn{
 		users:      make(map[string]*hermesv1.User, len(users)),
+		phones:     make(map[string]string),
 		creds:      make(map[string]*hermesv1.UserCredential),
 		identities: make(map[string][]*hermesv1.UserIdentity),
 	}
@@ -72,7 +74,10 @@ func (f *fakeHermesConn) Invoke(_ context.Context, method string, args, reply an
 		if !ok {
 			return status.Error(codes.NotFound, "user not found")
 		}
-		proto.Merge(replyMsg, &hermesv1.DecryptedUser{User: proto.CloneOf(u)})
+		proto.Merge(replyMsg, &hermesv1.DecryptedUser{
+			User:  proto.CloneOf(u),
+			Phone: f.phones[req.GetOpenid()],
+		})
 		return nil
 
 	case hermesv1.UserService_GetByEmail_FullMethodName:
@@ -100,6 +105,34 @@ func (f *fakeHermesConn) Invoke(_ context.Context, method string, args, reply an
 		if req.Nickname != nil {
 			n := *req.Nickname
 			u.Nickname = &n
+		}
+		if req.Picture != nil {
+			p := *req.Picture
+			u.Picture = &p
+		}
+		if req.Email != nil {
+			for otherID, other := range f.users {
+				if otherID != u.Openid && other.Email != nil && strings.EqualFold(*other.Email, *req.Email) {
+					return status.Error(codes.AlreadyExists, "duplicate key uk_email")
+				}
+			}
+			e := *req.Email
+			u.Email = &e
+		}
+		if req.EmailVerified != nil {
+			u.EmailVerified = *req.EmailVerified
+		}
+		if req.Phone != nil {
+			if *req.Phone == "" {
+				delete(f.phones, u.Openid)
+			} else {
+				for otherID, otherPhone := range f.phones {
+					if otherID != u.Openid && otherPhone == *req.Phone {
+						return status.Error(codes.AlreadyExists, "duplicate key uk_phone")
+					}
+				}
+				f.phones[u.Openid] = *req.Phone
+			}
 		}
 		proto.Merge(replyMsg, proto.CloneOf(u))
 		return nil
@@ -339,13 +372,30 @@ func TestGetProfileAndUpdateProfileRejectsLegacyPasswordField(t *testing.T) {
 		t.Fatalf("GET /api/profile has_password = true, want false before registration")
 	}
 
-	// Legacy password/old_password fields must not be accepted by PATCH /api/profile
-	patchRec := doJSON(t, router, http.MethodPatch, "/api/profile", nil, map[string]any{
-		"old_password": "old",
-		"password":     "NewPassword123!",
-	})
-	if patchRec.Code != http.StatusBadRequest {
-		t.Fatalf("PATCH /api/profile with password only status = %d, want 400", patchRec.Code)
+	// Legacy password/old_password and sensitive email/phone fields must not be accepted by PATCH /api/profile
+	for _, tc := range []struct {
+		name string
+		body map[string]any
+	}{
+		{
+			name: "password fields",
+			body: map[string]any{"old_password": "old", "password": "NewPassword123!"},
+		},
+		{
+			name: "plaintext email",
+			body: map[string]any{"email": "spoofed@example.com"},
+		},
+		{
+			name: "plaintext phone",
+			body: map[string]any{"phone": "13800138000"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			patchRec := doJSON(t, router, http.MethodPatch, "/api/profile", nil, tc.body)
+			if patchRec.Code != http.StatusBadRequest {
+				t.Fatalf("PATCH /api/profile with %s status = %d, want 400", tc.name, patchRec.Code)
+			}
+		})
 	}
 }
 
@@ -542,5 +592,160 @@ func TestListIdentitiesHidesGlobalIdentity(t *testing.T) {
 	}
 	if resp.Identities[0].IDP != "staff" || resp.Identities[1].IDP != "github" {
 		t.Fatalf("unexpected identities: %+v", resp.Identities)
+	}
+}
+
+func TestUpdateEmailAndPhoneRequireVerifiedChallengeToken(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	conn := newFakeHermesConn(
+		&hermesv1.User{Openid: "user-1", Email: ptrStr("old@example.com"), Status: 0},
+		&hermesv1.User{Openid: "user-2", Email: ptrStr("taken@example.com"), Status: 0},
+	)
+	conn.phones["user-2"] = "13900139000"
+
+	hermesClient := hermes.New(conn)
+	opaqueSvc := newTestOPAQUEService(t, hermesClient)
+	userCache := &fakeUserCache{}
+	verifier := &fakeTokenVerifier{
+		tokens: map[string]tokendef.Token{
+			"valid-email":        makeChallengeToken("iris", ChallengeTypeBindEmail, "new@example.com"),
+			"taken-email":        makeChallengeToken("iris", ChallengeTypeBindEmail, "taken@example.com"),
+			"email-wrong-type":   makeChallengeToken("iris", ChallengeTypeResetPassword, "new@example.com"),
+			"email-wrong-aud":    makeChallengeToken("hermes", ChallengeTypeBindEmail, "new@example.com"),
+			"email-bad-subject":  makeChallengeToken("iris", ChallengeTypeBindEmail, "13800138000"),
+			"email-display-name": makeChallengeToken("iris", ChallengeTypeBindEmail, "Alice <alice@example.com>"),
+			"valid-phone":        makeChallengeToken("iris", ChallengeTypeBindPhone, "13800138000"),
+			"valid-e164-phone":   makeChallengeToken("iris", ChallengeTypeBindPhone, "+8613800138001"),
+			"taken-phone":        makeChallengeToken("iris", ChallengeTypeBindPhone, "13900139000"),
+			"phone-wrong-type":   makeChallengeToken("iris", ChallengeTypeBindEmail, "13800138000"),
+			"phone-wrong-aud":    makeChallengeToken("ambrosia", ChallengeTypeBindPhone, "13800138000"),
+			"phone-bad-subject":  makeChallengeToken("iris", ChallengeTypeBindPhone, "new@example.com"),
+			"phone-short":        makeChallengeToken("iris", ChallengeTypeBindPhone, "12345"),
+		},
+	}
+
+	h := NewHandler(hermesClient, nil, opaqueSvc, verifier, userCache, "iris")
+	router := gin.New()
+	router.PUT("/api/email", withOpenID("user-1"), h.UpdateEmail)
+	router.PUT("/api/phone", withOpenID("user-1"), h.UpdatePhone)
+	router.DELETE("/api/phone", withOpenID("user-1"), h.DeletePhone)
+	router.PUT("/api/unauth/email", h.UpdateEmail)
+	router.PUT("/api/unauth/phone", h.UpdatePhone)
+	router.DELETE("/api/unauth/phone", h.DeletePhone)
+
+	// 1. Update email succeeds with verified bind_email ChallengeToken
+	emailReq := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/api/email", nil)
+	emailReq.Header.Set(client.ChallengeTokenHeader, "valid-email")
+	emailRec := httptest.NewRecorder()
+	router.ServeHTTP(emailRec, emailReq)
+	if emailRec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/email status = %d, want 200, body=%s", emailRec.Code, emailRec.Body.String())
+	}
+	var emailProf ProfileResponse
+	if err := json.Unmarshal(emailRec.Body.Bytes(), &emailProf); err != nil {
+		t.Fatal(err)
+	}
+	if emailProf.Email == nil || *emailProf.Email != "new@example.com" || !emailProf.EmailVerified {
+		t.Fatalf("PUT /api/email returned email=%v verified=%v, want new@example.com verified=true", emailProf.Email, emailProf.EmailVerified)
+	}
+
+	// Replaying the consumed email token must fail (422)
+	replayEmailReq := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/api/email", nil)
+	replayEmailReq.Header.Set(client.ChallengeTokenHeader, "valid-email")
+	replayEmailRec := httptest.NewRecorder()
+	router.ServeHTTP(replayEmailRec, replayEmailReq)
+	if replayEmailRec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("replayed PUT /api/email status = %d, want 422", replayEmailRec.Code)
+	}
+
+	// 2. Update phone succeeds with domestic and E.164 verified bind_phone ChallengeTokens
+	for _, tc := range []struct {
+		token string
+		want  string
+	}{
+		{"valid-phone", "13800138000"},
+		{"valid-e164-phone", "+8613800138001"},
+	} {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/api/phone", nil)
+		req.Header.Set(client.ChallengeTokenHeader, tc.token)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("PUT /api/phone (%s) status = %d, want 200, body=%s", tc.token, rec.Code, rec.Body.String())
+		}
+		var prof ProfileResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &prof); err != nil {
+			t.Fatal(err)
+		}
+		if prof.Phone != tc.want {
+			t.Fatalf("PUT /api/phone (%s) returned phone = %q, want %q", tc.token, prof.Phone, tc.want)
+		}
+	}
+
+	// Replaying the consumed phone token must fail (422)
+	replayPhoneReq := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/api/phone", nil)
+	replayPhoneReq.Header.Set(client.ChallengeTokenHeader, "valid-phone")
+	replayPhoneRec := httptest.NewRecorder()
+	router.ServeHTTP(replayPhoneRec, replayPhoneReq)
+	if replayPhoneRec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("replayed PUT /api/phone status = %d, want 422", replayPhoneRec.Code)
+	}
+
+	// 3. Delete phone unbinds phone and returns updated profile
+	delReq := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/api/phone", nil)
+	delRec := httptest.NewRecorder()
+	router.ServeHTTP(delRec, delReq)
+	if delRec.Code != http.StatusOK {
+		t.Fatalf("DELETE /api/phone status = %d, want 200, body=%s", delRec.Code, delRec.Body.String())
+	}
+	var afterDel ProfileResponse
+	if err := json.Unmarshal(delRec.Body.Bytes(), &afterDel); err != nil {
+		t.Fatal(err)
+	}
+	if afterDel.Phone != "" {
+		t.Fatalf("DELETE /api/phone returned phone = %q, want empty", afterDel.Phone)
+	}
+
+	// Cache was invalidated for each successful write (1 email + 2 phones + 1 delete)
+	if len(userCache.invalidated) != 4 {
+		t.Fatalf("userCache.invalidated = %v, want 4 invalidations", userCache.invalidated)
+	}
+
+	// 4. Error matrix for /api/email, /api/phone, and unauthenticated endpoints
+	for _, tc := range []struct {
+		name   string
+		method string
+		path   string
+		token  string
+		status int
+	}{
+		{"email unauthenticated", http.MethodPut, "/api/unauth/email", "email-wrong-type", http.StatusUnauthorized},
+		{"phone unauthenticated", http.MethodPut, "/api/unauth/phone", "phone-wrong-type", http.StatusUnauthorized},
+		{"delete phone unauthenticated", http.MethodDelete, "/api/unauth/phone", "", http.StatusUnauthorized},
+		{"email missing header", http.MethodPut, "/api/email", "", http.StatusBadRequest},
+		{"phone missing header", http.MethodPut, "/api/phone", "", http.StatusBadRequest},
+		{"email wrong type", http.MethodPut, "/api/email", "email-wrong-type", http.StatusUnprocessableEntity},
+		{"email wrong audience", http.MethodPut, "/api/email", "email-wrong-aud", http.StatusUnprocessableEntity},
+		{"email invalid subject", http.MethodPut, "/api/email", "email-bad-subject", http.StatusUnprocessableEntity},
+		{"email display name subject", http.MethodPut, "/api/email", "email-display-name", http.StatusUnprocessableEntity},
+		{"email already bound", http.MethodPut, "/api/email", "taken-email", http.StatusConflict},
+		{"phone wrong type", http.MethodPut, "/api/phone", "phone-wrong-type", http.StatusUnprocessableEntity},
+		{"phone wrong audience", http.MethodPut, "/api/phone", "phone-wrong-aud", http.StatusUnprocessableEntity},
+		{"phone invalid subject", http.MethodPut, "/api/phone", "phone-bad-subject", http.StatusUnprocessableEntity},
+		{"phone too short", http.MethodPut, "/api/phone", "phone-short", http.StatusUnprocessableEntity},
+		{"phone already bound", http.MethodPut, "/api/phone", "taken-phone", http.StatusConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequestWithContext(t.Context(), tc.method, tc.path, nil)
+			if tc.token != "" {
+				req.Header.Set(client.ChallengeTokenHeader, tc.token)
+			}
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != tc.status {
+				t.Fatalf("%s %s status = %d, want %d, body=%s", tc.method, tc.path, rec.Code, tc.status, rec.Body.String())
+			}
+		})
 	}
 }

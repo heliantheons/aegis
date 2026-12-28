@@ -67,8 +67,8 @@
 |------|------|------|
 | `login` | 登录验证 | delegate 登录场景 |
 | `reset_password` | 重置密码 | 密码重置前的身份确认（签发给 Iris 的 ChallengeToken 可通过 `X-Challenge-Token` 提交至 `POST /api/password` 启动 OPAQUE 密码设置/重置） |
-| `bind_phone` | 绑定手机号 | 个人中心绑定操作 |
-| `bind_email` | 绑定邮箱 | 个人中心绑定操作 |
+| `bind_phone` | 绑定手机号 | 个人中心绑定/更换手机号（签发给 Iris 的 ChallengeToken 通过 `X-Challenge-Token` 提交至 `PUT /api/phone`，搭配 Iris Bearer Token 完成写入） |
+| `bind_email` | 绑定邮箱 | 个人中心绑定/更换邮箱（签发给 Iris 的 ChallengeToken 通过 `X-Challenge-Token` 提交至 `PUT /api/email`，搭配 Iris Bearer Token 完成写入） |
 | 业务自定义 | ... | 按需扩展 |
 
 ### Handler 编排流程
@@ -301,8 +301,10 @@ Response（验证失败次数达到阈值，重新触发前置条件）：
 
 用途：
 
-- **Delegate 登录**：作为 `POST /auth/login` 的 `proof` 字段
+- **Delegate 登录**：作为 `POST /api/login` 的 `proof` 字段
 - **MFA 加固**：作为 MFA 流程中的验证凭证
+- **密码设置/重置**：通过 `X-Challenge-Token` 请求头提交至 `POST /api/password`（`type = "reset_password"`）
+- **绑定/更换联系方式**：搭配 Iris Bearer Token，通过 `X-Challenge-Token` 请求头提交至 `PUT /api/email`（`type = "bind_email"`，同步置 `email_verified = true`）或 `PUT /api/phone`（`type = "bind_phone"`），服务端原子消费 token 并将经过校验的 `sub` 写入当前用户（`PATCH /api/profile` 仅接受 `nickname`/`picture` 等非敏感资料；解绑手机号走 `DELETE /api/phone`）
 
 ### Token Claims
 
@@ -378,12 +380,17 @@ POST /auth/challenge/yyy
 → { "verified": true, "challenge_token": "v4.public.xxx" }
 ```
 
-### 5.3 微信小程序换手机号（交换类）
+### 5.3 微信小程序换手机号并绑定（交换类）
 
 ```
-POST /auth/challenge
-{ "client_id": "app_abc", "audience": "svc_xyz", "channel_type": "wxmp", "channel": "<wx_phone_code>" }
-→ { "challenge_id": "zzz" }
+POST /api/challenge
+{ "client_id": "app_abc", "audience": "iris", "type": "bind_phone", "channel_type": "wxmp", "channel": "<wx_phone_code>" }
+→ { "challenge_token": "v4.public.xxx", "expires_in": 300 }
+
+PUT /api/phone
+Authorization: Bearer <iris_uat>
+X-Challenge-Token: v4.public.xxx
+→ 200 OK { "id": "...", "phone": "13800138000", ... }
 ```
 
-> 交换类通过 ChallengeExchanger.Exchange 方法一步完成。
+> 交换类通过 `ChallengeExchanger.Exchange` 一步换取手机号并签发一次性 `ChallengeToken`；随后由已登录用户携带该 token 调用 `PUT /api/phone` 完成绑定。解绑手机号直接调用 `DELETE /api/phone`（携带 Iris Bearer Token）。

@@ -1,7 +1,7 @@
 version: v2
 inputs:
   - git_repo: https://github.com/heliantheons/hermes.git
-    tag: schema/v1.0.0
+    tag: schema/v1.1.0
     subdir: proto
 managed:
   enabled: true

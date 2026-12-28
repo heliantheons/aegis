@@ -87,6 +87,11 @@ func (c *Client) PatchUser(ctx context.Context, openid string, updates map[strin
 	setStringPatch(updates, "email", &pbReq.Email)
 	setStringPatch(updates, "phone", &pbReq.Phone)
 	setStringPatch(updates, "password_hash", &pbReq.PasswordHash)
+	if v, ok := updates["email_verified"]; ok {
+		if b, ok := v.(bool); ok {
+			pbReq.EmailVerified = &b
+		}
+	}
 	if v, ok := updates["status"]; ok {
 		if s, ok := v.(int8); ok {
 			i := int32(s)
@@ -100,7 +105,7 @@ func (c *Client) PatchUser(ctx context.Context, openid string, updates map[strin
 	}
 	_, err := c.user.PatchUser(ctx, pbReq)
 	if err != nil {
-		return classifyRPCError(ctx, err)
+		return classifyMutationError(ctx, err)
 	}
 	return nil
 }

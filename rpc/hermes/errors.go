@@ -48,3 +48,16 @@ func classifyRPCError(ctx context.Context, err error) error {
 		return errs.Internal(rpcErr)
 	}
 }
+
+// classifyMutationError maps a Hermes write gRPC error into a caller-safe platform Kind,
+// preserving Conflict (AlreadyExists) with a caller-safe message.
+func classifyMutationError(ctx context.Context, err error) error {
+	if err == nil {
+		return nil
+	}
+	rpcErr := errs.FromGRPC(err)
+	if errs.KindOf(rpcErr) == errs.KindConflict {
+		return errs.Wrap(errs.KindConflict, "resource already exists", rpcErr)
+	}
+	return classifyRPCError(ctx, err)
+}
