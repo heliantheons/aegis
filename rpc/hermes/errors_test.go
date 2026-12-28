@@ -93,3 +93,18 @@ func TestClassifyRPCErrorDoesNotLeakNotFoundAsClientError(t *testing.T) {
 		t.Fatalf("classifyRPCError(NotFound) kind = %v, want %v", errs.KindOf(got), errs.KindInternal)
 	}
 }
+
+func TestClassifyMutationErrorPreservesConflictWithSafeMessage(t *testing.T) {
+	t.Parallel()
+
+	got := classifyMutationError(t.Context(), status.Error(codes.AlreadyExists, "duplicate key uk_phone"))
+	e := errs.From(got)
+	if e.Kind != errs.KindConflict || e.PublicMessage() != "resource already exists" {
+		t.Fatalf("classifyMutationError(AlreadyExists) = (%v, %q), want (%v, %q)", e.Kind, e.PublicMessage(), errs.KindConflict, "resource already exists")
+	}
+
+	notFound := classifyMutationError(t.Context(), status.Error(codes.NotFound, "raw detail"))
+	if errs.KindOf(notFound) != errs.KindInternal {
+		t.Fatalf("classifyMutationError(NotFound) kind = %v, want %v", errs.KindOf(notFound), errs.KindInternal)
+	}
+}

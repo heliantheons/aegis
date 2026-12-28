@@ -100,7 +100,7 @@ func (c *Client) PatchUser(ctx context.Context, openid string, updates map[strin
 	}
 	_, err := c.user.PatchUser(ctx, pbReq)
 	if err != nil {
-		return classifyRPCError(ctx, err)
+		return classifyMutationError(ctx, err)
 	}
 	return nil
 }

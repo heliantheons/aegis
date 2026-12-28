@@ -236,6 +236,9 @@ func registerAccountRoutes(api *gin.RouterGroup, aegisHandler *auth.Handler, aud
 	}{
 		{"GET", "/profile", profile.GetProfile},
 		{"PATCH", "/profile", profile.UpdateProfile},
+		{"PUT", "/email", profile.UpdateEmail},
+		{"PUT", "/phone", profile.UpdatePhone},
+		{"DELETE", "/phone", profile.DeletePhone},
 		{"GET", "/identities", profile.ListIdentities},
 		{"POST", "/identities/:idp", profile.BindIdentity},
 		{"DELETE", "/identities/:idp", profile.UnbindIdentity},

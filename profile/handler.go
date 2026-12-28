@@ -28,6 +28,8 @@ import (
 
 const (
 	ChallengeTypeResetPassword = "reset_password"
+	ChallengeTypeBindEmail     = "bind_email"
+	ChallengeTypeBindPhone     = "bind_phone"
 )
 
 // TokenVerifier 验证 challenge_token（含 Redis 一次性 jti 消费）与可选的用户访问令牌。
@@ -121,8 +123,6 @@ func (h *Handler) GetProfile(c *gin.Context) {
 type UpdateProfileRequest struct {
 	Nickname patch.Optional[string] `json:"nickname,omitempty"`
 	Picture  patch.Optional[string] `json:"picture,omitempty"`
-	Email    patch.Optional[string] `json:"email,omitempty"`
-	Phone    patch.Optional[string] `json:"phone,omitempty"`
 }
 
 func (h *Handler) UpdateProfile(c *gin.Context) {
@@ -143,8 +143,6 @@ func (h *Handler) UpdateProfile(c *gin.Context) {
 	updates := patch.Collect(
 		patch.Field("nickname", req.Nickname),
 		patch.Field("picture", req.Picture),
-		patch.Field("email", req.Email),
-		patch.Field("phone", req.Phone),
 	)
 
 	if len(updates) == 0 {
@@ -157,6 +155,108 @@ func (h *Handler) UpdateProfile(c *gin.Context) {
 		return
 	}
 
+	h.invalidateUserCache(ctx, openid)
+	h.GetProfile(c)
+}
+
+// UpdateEmail PUT /api/email
+// 校验并一次性消费 X-Challenge-Token（type=bind_email），将凭证证明的邮箱写入当前用户。
+func (h *Handler) UpdateEmail(c *gin.Context) {
+	ctx := c.Request.Context()
+	openid := guard.OpenID(ctx)
+	if openid == "" {
+		h.writeError(c, errors.NewInvalidToken("not authenticated"))
+		return
+	}
+
+	challengeToken := extractHeaderToken(c.GetHeader(client.ChallengeTokenHeader))
+	if challengeToken == "" {
+		h.writeError(c, errors.NewInvalidRequest("X-Challenge-Token header is required"))
+		return
+	}
+
+	subject, err := h.verifyChallenge(ctx, challengeToken, ChallengeTypeBindEmail)
+	if err != nil {
+		h.writeError(c, err)
+		return
+	}
+
+	email, ok := normalizeVerifiedEmail(subject)
+	if !ok {
+		h.writeError(c, errors.NewChallengeExpired("challenge token subject is not a valid email"))
+		return
+	}
+
+	if err := h.hermes.PatchUser(ctx, openid, map[string]any{"email": email}); err != nil {
+		if errs.IsKind(err, errs.KindConflict) {
+			h.writeError(c, errs.Conflict("email is already bound to another account"))
+			return
+		}
+		h.writeError(c, err)
+		return
+	}
+
+	h.invalidateUserCache(ctx, openid)
+	h.GetProfile(c)
+}
+
+// UpdatePhone PUT /api/phone
+// 校验并一次性消费 X-Challenge-Token（type=bind_phone），将凭证证明的手机号写入当前用户。
+func (h *Handler) UpdatePhone(c *gin.Context) {
+	ctx := c.Request.Context()
+	openid := guard.OpenID(ctx)
+	if openid == "" {
+		h.writeError(c, errors.NewInvalidToken("not authenticated"))
+		return
+	}
+
+	challengeToken := extractHeaderToken(c.GetHeader(client.ChallengeTokenHeader))
+	if challengeToken == "" {
+		h.writeError(c, errors.NewInvalidRequest("X-Challenge-Token header is required"))
+		return
+	}
+
+	subject, err := h.verifyChallenge(ctx, challengeToken, ChallengeTypeBindPhone)
+	if err != nil {
+		h.writeError(c, err)
+		return
+	}
+
+	phone, ok := normalizeVerifiedPhone(subject)
+	if !ok {
+		h.writeError(c, errors.NewChallengeExpired("challenge token subject is not a valid phone number"))
+		return
+	}
+
+	if err := h.hermes.PatchUser(ctx, openid, map[string]any{"phone": phone}); err != nil {
+		if errs.IsKind(err, errs.KindConflict) {
+			h.writeError(c, errs.Conflict("phone is already bound to another account"))
+			return
+		}
+		h.writeError(c, err)
+		return
+	}
+
+	h.invalidateUserCache(ctx, openid)
+	h.GetProfile(c)
+}
+
+// DeletePhone DELETE /api/phone
+// 解绑当前用户的手机号。
+func (h *Handler) DeletePhone(c *gin.Context) {
+	ctx := c.Request.Context()
+	openid := guard.OpenID(ctx)
+	if openid == "" {
+		h.writeError(c, errors.NewInvalidToken("not authenticated"))
+		return
+	}
+
+	if err := h.hermes.PatchUser(ctx, openid, map[string]any{"phone": ""}); err != nil {
+		h.writeError(c, err)
+		return
+	}
+
+	h.invalidateUserCache(ctx, openid)
 	h.GetProfile(c)
 }
 
@@ -470,7 +570,7 @@ func (h *Handler) BeginPasswordReset(c *gin.Context) {
 		return
 	}
 
-	subject, err := h.verifyPasswordResetChallenge(ctx, challengeToken)
+	subject, err := h.verifyChallenge(ctx, challengeToken, ChallengeTypeResetPassword)
 	if err != nil {
 		h.writeError(c, err)
 		return
@@ -531,9 +631,7 @@ func (h *Handler) FinishPasswordReset(c *gin.Context) {
 		return
 	}
 
-	if openid != "" {
-		h.userCache.InvalidateUser(ctx, openid)
-	}
+	h.invalidateUserCache(ctx, openid)
 	c.Status(http.StatusNoContent)
 }
 
@@ -542,7 +640,13 @@ func (h *Handler) writeError(c *gin.Context, err error) {
 	c.JSON(authErr.HTTPStatus, authErr)
 }
 
-func (h *Handler) verifyPasswordResetChallenge(ctx context.Context, challengeToken string) (string, error) {
+func (h *Handler) invalidateUserCache(ctx context.Context, openid string) {
+	if openid != "" && h.userCache != nil {
+		h.userCache.InvalidateUser(ctx, openid)
+	}
+}
+
+func (h *Handler) verifyChallenge(ctx context.Context, challengeToken, expectedType string) (string, error) {
 	verifiedToken, err := h.tokenVerifier.Verify(ctx, challengeToken)
 	if err != nil {
 		return "", errors.NewChallengeExpired("invalid or expired challenge token")
@@ -551,8 +655,8 @@ func (h *Handler) verifyPasswordResetChallenge(ctx context.Context, challengeTok
 	if !ok {
 		return "", errors.NewChallengeExpired("invalid challenge token type")
 	}
-	if ct.Audience() != h.audience || ct.GetType() != ChallengeTypeResetPassword || ct.Subject() == "" {
-		return "", errors.NewChallengeExpired("challenge token is not valid for password reset")
+	if ct.Audience() != h.audience || ct.GetType() != expectedType || ct.Subject() == "" {
+		return "", errors.NewChallengeExpired("challenge token is not valid for " + expectedType)
 	}
 	return ct.Subject(), nil
 }
@@ -626,6 +730,32 @@ func extractHeaderToken(raw string) string {
 		return strings.TrimSpace(token)
 	}
 	return trimmed
+}
+
+func normalizeVerifiedEmail(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", false
+	}
+	addr, err := mail.ParseAddress(trimmed)
+	if err != nil || addr.Address != trimmed {
+		return "", false
+	}
+	return addr.Address, true
+}
+
+func normalizeVerifiedPhone(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	digits := strings.TrimPrefix(trimmed, "+")
+	if len(digits) < 7 || len(digits) > 15 {
+		return "", false
+	}
+	for i := range len(digits) {
+		if digits[i] < '0' || digits[i] > '9' {
+			return "", false
+		}
+	}
+	return trimmed, true
 }
 
 func (h *Handler) beginWebAuthnRegistration(c *gin.Context, openID, credType string) {
