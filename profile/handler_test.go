@@ -19,6 +19,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/heliantheons/aegis-go/guard"
 	"github.com/heliantheons/aegis-go/utilities/client"
@@ -30,15 +31,17 @@ import (
 )
 
 type fakeHermesConn struct {
-	mu    sync.Mutex
-	users map[string]*hermesv1.User
-	creds map[string]*hermesv1.UserCredential // credential_id -> cred
+	mu         sync.Mutex
+	users      map[string]*hermesv1.User
+	creds      map[string]*hermesv1.UserCredential // credential_id -> cred
+	identities map[string][]*hermesv1.UserIdentity
 }
 
 func newFakeHermesConn(users ...*hermesv1.User) *fakeHermesConn {
 	store := &fakeHermesConn{
-		users: make(map[string]*hermesv1.User, len(users)),
-		creds: make(map[string]*hermesv1.UserCredential),
+		users:      make(map[string]*hermesv1.User, len(users)),
+		creds:      make(map[string]*hermesv1.UserCredential),
+		identities: make(map[string][]*hermesv1.UserIdentity),
 	}
 	for _, u := range users {
 		store.users[u.Openid] = proto.CloneOf(u)
@@ -146,6 +149,18 @@ func (f *fakeHermesConn) Invoke(_ context.Context, method string, args, reply an
 		if req.Enabled != nil {
 			c.Enabled = *req.Enabled
 		}
+		return nil
+
+	case hermesv1.UserService_GetIdentities_FullMethodName:
+		req, ok := args.(*hermesv1.OpenIDRequest)
+		if !ok {
+			return status.Error(codes.InvalidArgument, "invalid request type")
+		}
+		list := make([]*hermesv1.UserIdentity, 0, len(f.identities[req.GetOpenid()]))
+		for _, id := range f.identities[req.GetOpenid()] {
+			list = append(list, proto.CloneOf(id))
+		}
+		proto.Merge(replyMsg, &hermesv1.IdentityList{Identities: list})
 		return nil
 
 	default:
@@ -486,5 +501,46 @@ func TestOPAQUEPasswordResetUnauthenticatedAndAuthenticatedFlows(t *testing.T) {
 				t.Fatalf("status = %d, want %d, body=%s", rec.Code, tc.status, rec.Body.String())
 			}
 		})
+	}
+}
+
+func TestListIdentitiesHidesGlobalIdentity(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	conn := newFakeHermesConn(&hermesv1.User{Openid: "user-1", Status: 0})
+	ts := timestamppb.New(time.Date(2026, 8, 25, 0, 0, 0, 0, time.UTC))
+	conn.identities["user-1"] = []*hermesv1.UserIdentity{
+		{Id: 1, Domain: "platform", Openid: "user-1", Idp: "global", TOpenid: "user-1", CreatedAt: ts},
+		{Id: 2, Domain: "platform", Openid: "user-1", Idp: "staff", TOpenid: "alice", CreatedAt: ts},
+		{Id: 3, Domain: "platform", Openid: "user-1", Idp: "github", TOpenid: "gh-123", CreatedAt: ts},
+	}
+
+	h := NewHandler(hermes.New(conn), nil, nil, nil, nil, "iris")
+	router := gin.New()
+	router.GET("/api/identities", withOpenID("user-1"), h.ListIdentities)
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/identities", nil)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/identities status = %d, want 200, body=%s", rec.Code, rec.Body.String())
+	}
+
+	var resp struct {
+		Identities []IdentityResponse `json:"identities"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Identities) != 2 {
+		t.Fatalf("len(identities) = %d, want 2 (global must be hidden): %+v", len(resp.Identities), resp.Identities)
+	}
+	for _, id := range resp.Identities {
+		if id.IDP == "global" {
+			t.Fatalf("global identity leaked in response: %+v", resp.Identities)
+		}
+	}
+	if resp.Identities[0].IDP != "staff" || resp.Identities[1].IDP != "github" {
+		t.Fatalf("unexpected identities: %+v", resp.Identities)
 	}
 }
