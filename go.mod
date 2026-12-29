@@ -10,9 +10,9 @@ require (
 	github.com/go-json-experiment/json v0.0.0-20260214004413-d219187c3433
 	github.com/go-webauthn/webauthn v0.15.0
 	github.com/golang-jwt/jwt/v5 v5.3.1
-	github.com/heliantheons/aegis-go/guard v0.0.4
+	github.com/heliantheons/aegis-go/guard v0.0.6
 	github.com/heliantheons/aegis-go/service v0.0.4
-	github.com/heliantheons/aegis-go/utilities v0.0.5
+	github.com/heliantheons/aegis-go/utilities v0.0.6
 	github.com/heliantheons/common v0.0.11
 	github.com/heliantheons/common/crypto/asymmetric v0.1.0
 	github.com/heliantheons/common/crypto/kdf v0.1.0

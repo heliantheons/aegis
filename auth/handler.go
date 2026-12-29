@@ -14,6 +14,7 @@ import (
 	"github.com/gin-gonic/gin/binding"
 
 	aegisguard "github.com/heliantheons/aegis-go/guard"
+	"github.com/heliantheons/aegis-go/utilities/client"
 	pkgtoken "github.com/heliantheons/aegis-go/utilities/token"
 	"github.com/heliantheons/aegis/config"
 	autherrors "github.com/heliantheons/aegis/errors"
@@ -377,8 +378,23 @@ func (h *Handler) InitiateChallenge(c *gin.Context) {
 
 	ctx := helpers.WithRemoteIP(c.Request.Context(), c.ClientIP())
 
-	if h.challengeSvc.CanExchange(req.ChannelType) {
-		h.handleExchange(c, ctx, &req)
+	chType := types.ChannelType(req.ChannelType)
+	if !chType.IsValid() {
+		h.errorResponse(c, autherrors.NewInvalidRequestf("unsupported channel_type %q", req.ChannelType))
+		return
+	}
+
+	if chType.IsExchange() {
+		if strings.TrimSpace(req.Channel) == "" {
+			h.errorResponse(c, autherrors.NewInvalidRequest("channel is required for exchange challenge"))
+			return
+		}
+		h.handleExchange(c, ctx, &req, chType)
+		return
+	}
+
+	if err := h.resolveChallengeChannel(c, &req, chType); err != nil {
+		h.errorResponse(c, err)
 		return
 	}
 
@@ -1067,7 +1083,7 @@ func (h *Handler) issueSSOCookie(c *gin.Context, ctx context.Context, flow *type
 // --- Challenge 引用链 ---
 
 // handleExchange 处理 Exchange 类 channel_type（code → principal → ChallengeToken）
-func (h *Handler) handleExchange(c *gin.Context, ctx context.Context, req *challenge.InitiateRequest) {
+func (h *Handler) handleExchange(c *gin.Context, ctx context.Context, req *challenge.InitiateRequest, chType types.ChannelType) {
 	if req.Type == "" {
 		h.errorResponse(c, autherrors.NewInvalidRequest("type is required for exchange challenge"))
 		return
@@ -1083,7 +1099,7 @@ func (h *Handler) handleExchange(c *gin.Context, ctx context.Context, req *chall
 
 	expiresIn := config.GetChallengeBusinessExpiresIn()
 
-	tokenStr, err := h.tokenSvc.IssueChallengeToken(ctx, req.ClientID, req.Audience, principal, req.Type, expiresIn)
+	tokenStr, err := h.tokenSvc.IssueChallengeToken(ctx, req.ClientID, req.Audience, principal, req.Type, chType, expiresIn)
 	if err != nil {
 		logger.Errorf("[Exchange Challenge] 签发 ChallengeToken 失败: %v", err)
 		h.errorResponse(c, fmt.Errorf("issue challenge token: %w", err))
@@ -1094,6 +1110,53 @@ func (h *Handler) handleExchange(c *gin.Context, ctx context.Context, req *chall
 		ChallengeToken: tokenStr,
 		ExpiresIn:      int(expiresIn.Seconds()),
 	})
+}
+
+func (h *Handler) resolveChallengeChannel(c *gin.Context, req *challenge.InitiateRequest, chType types.ChannelType) error {
+	req.Channel = strings.TrimSpace(req.Channel)
+	if !chType.IsMFA() {
+		if req.Channel == "" {
+			return autherrors.NewInvalidRequest("channel is required")
+		}
+		return nil
+	}
+
+	openID, err := h.optionalAuthenticatedOpenID(c, req.Audience)
+	if err != nil {
+		return err
+	}
+	if openID != "" {
+		if req.Channel != "" && req.Channel != openID {
+			return autherrors.NewAccessDenied("challenge subject does not match current user")
+		}
+		req.Channel = openID
+		return nil
+	}
+
+	if req.Channel == "" {
+		return autherrors.NewInvalidRequestf("authenticated session or channel is required for %s", req.ChannelType)
+	}
+	return nil
+}
+
+func (h *Handler) optionalAuthenticatedOpenID(c *gin.Context, audience string) (string, error) {
+	authHeader := strings.TrimSpace(c.GetHeader(client.AuthorizationHeader))
+	if authHeader == "" {
+		return "", nil
+	}
+	rawToken := client.TrimBearer(authHeader)
+	if rawToken == "" {
+		return "", autherrors.NewInvalidToken("invalid authorization header")
+	}
+	verified, err := h.tokenSvc.Verify(c.Request.Context(), rawToken)
+	if err != nil {
+		return "", autherrors.NewInvalidToken("invalid access token")
+	}
+	uat, ok := verified.(*pkgtoken.UserAccessToken)
+	if !ok || (audience != "" && uat.Audience() != audience) || uat.OpenID() == "" {
+		return "", autherrors.NewInvalidToken("invalid access token")
+	}
+	return uat.OpenID(), nil
 }
 
 func (h *Handler) handlePrerequisiteVerification(c *gin.Context, ctx context.Context, ch *types.Challenge, req *challenge.VerifyRequest) {
@@ -1179,7 +1242,7 @@ func (h *Handler) handleMainVerification(c *gin.Context, ctx context.Context, ch
 		logger.Warnf("[验证 Challenge] 删除 Challenge 失败: %v", err)
 	}
 
-	tokenStr, err := h.tokenSvc.IssueChallengeToken(ctx, ch.ClientID, ch.Audience, ch.Channel, ch.Type, ch.ExpiresIn())
+	tokenStr, err := h.tokenSvc.IssueChallengeToken(ctx, ch.ClientID, ch.Audience, ch.Channel, ch.Type, ch.ChannelType, ch.ExpiresIn())
 	if err != nil {
 		logger.Errorf("[验证 Challenge] 签发 ChallengeToken 失败: %v", err)
 		h.errorResponse(c, fmt.Errorf("issue challenge token: %w", err))

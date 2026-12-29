@@ -23,6 +23,7 @@ const (
 	ChannelTypeTgOTP    = token.ChannelTypeTgOTP
 	ChannelTypeWebAuthn = token.ChannelTypeWebAuthn
 	ChannelTypeWechatMP = token.ChannelTypeWechatMP
+	ChannelTypeTTMP     = token.ChannelTypeTTMP
 	ChannelTypeAlipayMP = token.ChannelTypeAlipayMP
 )
 

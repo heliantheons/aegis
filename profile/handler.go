@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/mail"
+	"slices"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -28,8 +29,7 @@ import (
 
 const (
 	ChallengeTypeResetPassword = "reset_password"
-	ChallengeTypeBindEmail     = "bind_email"
-	ChallengeTypeBindPhone     = "bind_phone"
+	ChallengeTypeMFAVerify     = "mfa:verify"
 )
 
 // TokenVerifier 验证 challenge_token（含 Redis 一次性 jti 消费）与可选的用户访问令牌。
@@ -160,7 +160,7 @@ func (h *Handler) UpdateProfile(c *gin.Context) {
 }
 
 // UpdateEmail PUT /api/email
-// 校验并一次性消费 X-Challenge-Token（type=bind_email），将凭证证明的邮箱写入当前用户并标记 email_verified=true。
+// 校验并一次性消费 X-Challenge-Token（type=mfa:verify, chn∈ChannelsEmail），将凭证证明的邮箱写入当前用户并标记 email_verified=true。
 func (h *Handler) UpdateEmail(c *gin.Context) {
 	ctx := c.Request.Context()
 	openid := guard.OpenID(ctx)
@@ -169,19 +169,19 @@ func (h *Handler) UpdateEmail(c *gin.Context) {
 		return
 	}
 
-	challengeToken := extractHeaderToken(c.GetHeader(client.ChallengeTokenHeader))
+	challengeToken := client.ExtractToken(c.GetHeader(client.ChallengeTokenHeader))
 	if challengeToken == "" {
 		h.writeError(c, errors.NewInvalidRequest("X-Challenge-Token header is required"))
 		return
 	}
 
-	subject, err := h.verifyChallenge(ctx, challengeToken, ChallengeTypeBindEmail)
+	ct, err := h.verifyChallenge(ctx, challengeToken, ChallengeTypeMFAVerify, tokendef.ChannelsEmail...)
 	if err != nil {
 		h.writeError(c, err)
 		return
 	}
 
-	email, ok := normalizeVerifiedEmail(subject)
+	email, ok := normalizeVerifiedEmail(ct.Subject())
 	if !ok {
 		h.writeError(c, errors.NewChallengeExpired("challenge token subject is not a valid email"))
 		return
@@ -201,7 +201,7 @@ func (h *Handler) UpdateEmail(c *gin.Context) {
 }
 
 // UpdatePhone PUT /api/phone
-// 校验并一次性消费 X-Challenge-Token（type=bind_phone），将凭证证明的手机号写入当前用户。
+// 校验并一次性消费 X-Challenge-Token（type=mfa:verify, chn∈ChannelsMobile），将凭证证明的手机号写入当前用户。
 func (h *Handler) UpdatePhone(c *gin.Context) {
 	ctx := c.Request.Context()
 	openid := guard.OpenID(ctx)
@@ -210,19 +210,19 @@ func (h *Handler) UpdatePhone(c *gin.Context) {
 		return
 	}
 
-	challengeToken := extractHeaderToken(c.GetHeader(client.ChallengeTokenHeader))
+	challengeToken := client.ExtractToken(c.GetHeader(client.ChallengeTokenHeader))
 	if challengeToken == "" {
 		h.writeError(c, errors.NewInvalidRequest("X-Challenge-Token header is required"))
 		return
 	}
 
-	subject, err := h.verifyChallenge(ctx, challengeToken, ChallengeTypeBindPhone)
+	ct, err := h.verifyChallenge(ctx, challengeToken, ChallengeTypeMFAVerify, tokendef.ChannelsMobile...)
 	if err != nil {
 		h.writeError(c, err)
 		return
 	}
 
-	phone, ok := normalizeVerifiedPhone(subject)
+	phone, ok := normalizeVerifiedPhone(ct.Subject())
 	if !ok {
 		h.writeError(c, errors.NewChallengeExpired("challenge token subject is not a valid phone number"))
 		return
@@ -558,7 +558,7 @@ func (h *Handler) BeginPasswordReset(c *gin.Context) {
 		return
 	}
 
-	challengeToken := extractHeaderToken(c.GetHeader(client.ChallengeTokenHeader))
+	challengeToken := client.ExtractToken(c.GetHeader(client.ChallengeTokenHeader))
 	if challengeToken == "" {
 		h.writeError(c, errors.NewInvalidRequest("X-Challenge-Token header is required"))
 		return
@@ -570,13 +570,20 @@ func (h *Handler) BeginPasswordReset(c *gin.Context) {
 		return
 	}
 
-	subject, err := h.verifyChallenge(ctx, challengeToken, ChallengeTypeResetPassword)
+	ct, err := h.verifyChallenge(
+		ctx,
+		challengeToken,
+		ChallengeTypeResetPassword,
+		tokendef.ChannelTypeEmailOTP,
+		tokendef.ChannelTypeTOTP,
+		tokendef.ChannelTypeWebAuthn,
+	)
 	if err != nil {
 		h.writeError(c, err)
 		return
 	}
 
-	user, err := h.resolvePasswordResetUser(ctx, expectedOpenID, subject)
+	user, err := h.resolvePasswordResetUser(ctx, expectedOpenID, ct)
 	if err != nil {
 		h.writeError(c, err)
 		return
@@ -646,19 +653,29 @@ func (h *Handler) invalidateUserCache(ctx context.Context, openid string) {
 	}
 }
 
-func (h *Handler) verifyChallenge(ctx context.Context, challengeToken, expectedType string) (string, error) {
+func (h *Handler) verifyChallenge(
+	ctx context.Context,
+	challengeToken, expectedType string,
+	allowedChannels ...tokendef.ChannelType,
+) (*tokendef.ChallengeToken, error) {
+	if h.tokenVerifier == nil {
+		return nil, errors.NewInvalidRequest("challenge token verifier is not configured")
+	}
 	verifiedToken, err := h.tokenVerifier.Verify(ctx, challengeToken)
 	if err != nil {
-		return "", errors.NewChallengeExpired("invalid or expired challenge token")
+		return nil, errors.NewChallengeExpired("invalid or expired challenge token")
 	}
 	ct, ok := verifiedToken.(*tokendef.ChallengeToken)
 	if !ok {
-		return "", errors.NewChallengeExpired("invalid challenge token type")
+		return nil, errors.NewChallengeExpired("invalid challenge token type")
 	}
 	if ct.Audience() != h.audience || ct.GetType() != expectedType || ct.Subject() == "" {
-		return "", errors.NewChallengeExpired("challenge token is not valid for " + expectedType)
+		return nil, errors.NewChallengeExpired("challenge token is not valid for " + expectedType)
 	}
-	return ct.Subject(), nil
+	if len(allowedChannels) > 0 && !slices.Contains(allowedChannels, ct.Channel()) {
+		return nil, errors.NewChallengeExpired("challenge token channel is not valid for " + expectedType)
+	}
+	return ct, nil
 }
 
 func (h *Handler) optionalAuthenticatedOpenID(c *gin.Context) (string, error) {
@@ -681,55 +698,29 @@ func (h *Handler) optionalAuthenticatedOpenID(c *gin.Context) (string, error) {
 	return uat.OpenID(), nil
 }
 
-func (h *Handler) resolvePasswordResetUser(ctx context.Context, expectedOpenID, subject string) (*models.UserWithDecrypted, error) {
-	if expectedOpenID != "" {
-		user, err := h.hermes.GetUserByOpenID(ctx, expectedOpenID)
-		if err != nil {
-			return nil, err
-		}
-		if !matchesChallengeSubject(user, subject) {
+func (h *Handler) resolvePasswordResetUser(ctx context.Context, expectedOpenID string, ct *tokendef.ChallengeToken) (*models.UserWithDecrypted, error) {
+	subject := ct.Subject()
+	switch {
+	case ct.Channel().IsMFA():
+		if expectedOpenID != "" && subject != expectedOpenID {
 			return nil, errors.NewAccessDenied("challenge token does not match current user")
 		}
-		return user, nil
-	}
-
-	if _, err := mail.ParseAddress(subject); err == nil {
-		user, err := h.hermes.GetUserByEmail(ctx, subject)
-		if err != nil {
-			return nil, err
+		return h.hermes.GetUserByOpenID(ctx, subject)
+	case ct.Channel().IsEmail():
+		if expectedOpenID != "" {
+			user, err := h.hermes.GetUserByOpenID(ctx, expectedOpenID)
+			if err != nil {
+				return nil, err
+			}
+			if user.Email == nil || !strings.EqualFold(*user.Email, subject) {
+				return nil, errors.NewAccessDenied("challenge token does not match current user")
+			}
+			return user, nil
 		}
-		return user, nil
+		return h.hermes.GetUserByEmail(ctx, subject)
+	default:
+		return nil, errors.NewChallengeExpired("challenge token channel is not valid for " + ChallengeTypeResetPassword)
 	}
-
-	user, err := h.hermes.GetUserByOpenID(ctx, subject)
-	if err != nil {
-		return nil, err
-	}
-	return user, nil
-}
-
-func matchesChallengeSubject(user *models.UserWithDecrypted, subject string) bool {
-	if user == nil || subject == "" {
-		return false
-	}
-	if subject == user.OpenID {
-		return true
-	}
-	if user.Email != nil && strings.EqualFold(*user.Email, subject) {
-		return true
-	}
-	return user.Phone != "" && user.Phone == subject
-}
-
-func extractHeaderToken(raw string) string {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return ""
-	}
-	if token := client.TrimBearer(trimmed); token != "" {
-		return strings.TrimSpace(token)
-	}
-	return trimmed
 }
 
 func normalizeVerifiedEmail(raw string) (string, bool) {

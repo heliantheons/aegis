@@ -8,6 +8,7 @@ import (
 type (
 	Token              = pkgtoken.Token
 	TokenType          = pkgtoken.TokenType
+	ChannelType        = pkgtoken.ChannelType
 	UserAccessToken    = pkgtoken.UserAccessToken
 	ServiceAccessToken = pkgtoken.ServiceAccessToken
 	ChallengeToken     = pkgtoken.ChallengeToken
