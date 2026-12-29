@@ -67,12 +67,33 @@ func TestInitiateChallengeValidation(t *testing.T) {
 			status: http.StatusBadRequest,
 		},
 		{
-			name: "rejects unauthenticated totp without channel",
+			name: "rejects unauthenticated totp without authorization header",
 			body: map[string]any{
 				"client_id":    "piris",
 				"audience":     "iris",
 				"type":         "reset_password",
 				"channel_type": "totp",
+			},
+			status: http.StatusUnauthorized,
+		},
+		{
+			name: "rejects client-supplied channel for totp",
+			body: map[string]any{
+				"client_id":    "piris",
+				"audience":     "iris",
+				"type":         "reset_password",
+				"channel_type": "totp",
+				"channel":      "user-1",
+			},
+			status: http.StatusBadRequest,
+		},
+		{
+			name: "rejects unauthenticated webauthn without channel",
+			body: map[string]any{
+				"client_id":    "piris",
+				"audience":     "iris",
+				"type":         "staff:verify",
+				"channel_type": "webauthn",
 			},
 			status: http.StatusBadRequest,
 		},

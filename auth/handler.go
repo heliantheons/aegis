@@ -1114,29 +1114,52 @@ func (h *Handler) handleExchange(c *gin.Context, ctx context.Context, req *chall
 
 func (h *Handler) resolveChallengeChannel(c *gin.Context, req *challenge.InitiateRequest, chType types.ChannelType) error {
 	req.Channel = strings.TrimSpace(req.Channel)
-	if !chType.IsMFA() {
+	switch chType {
+	case types.ChannelTypeTOTP:
+		if req.Channel != "" {
+			return autherrors.NewInvalidRequest("channel is not allowed for totp")
+		}
+		openID, err := h.requireAuthenticatedOpenID(c, req.Audience)
+		if err != nil {
+			return err
+		}
+		req.Channel = openID
+		return nil
+
+	case types.ChannelTypeWebAuthn:
+		openID, err := h.optionalAuthenticatedOpenID(c, req.Audience)
+		if err != nil {
+			return err
+		}
+		if openID != "" {
+			if req.Channel != "" {
+				return autherrors.NewInvalidRequest("channel is not allowed for authenticated webauthn")
+			}
+			req.Channel = openID
+			return nil
+		}
+		if req.Channel == "" {
+			return autherrors.NewInvalidRequest("channel is required for unauthenticated webauthn")
+		}
+		return nil
+
+	default:
 		if req.Channel == "" {
 			return autherrors.NewInvalidRequest("channel is required")
 		}
 		return nil
 	}
+}
 
-	openID, err := h.optionalAuthenticatedOpenID(c, req.Audience)
+func (h *Handler) requireAuthenticatedOpenID(c *gin.Context, audience string) (string, error) {
+	openID, err := h.optionalAuthenticatedOpenID(c, audience)
 	if err != nil {
-		return err
+		return "", err
 	}
-	if openID != "" {
-		if req.Channel != "" && req.Channel != openID {
-			return autherrors.NewAccessDenied("challenge subject does not match current user")
-		}
-		req.Channel = openID
-		return nil
+	if openID == "" {
+		return "", autherrors.NewInvalidToken("authorization header is required")
 	}
-
-	if req.Channel == "" {
-		return autherrors.NewInvalidRequestf("authenticated session or channel is required for %s", req.ChannelType)
-	}
-	return nil
+	return openID, nil
 }
 
 func (h *Handler) optionalAuthenticatedOpenID(c *gin.Context, audience string) (string, error) {
