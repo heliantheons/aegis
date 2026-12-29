@@ -220,12 +220,12 @@ github.com/grpc-ecosystem/grpc-gateway/v2 v2.29.0 h1:5VipnvEpbqr2gA2VbM+nYVbkIF2
 github.com/grpc-ecosystem/grpc-gateway/v2 v2.29.0/go.mod h1:Hyl3n6Twe1hvtd9XUXDec4pTvgMSEixRuQKPTMH2bNs=
 github.com/gtank/ristretto255 v0.2.0 h1:LeOuWr6giplWkkMizx2emfG03SRPJqKt1nfIHLVHQ/0=
 github.com/gtank/ristretto255 v0.2.0/go.mod h1:OJ1ox/dWcp7sJ5grYDcZ+kkHYuj5nelW5aaL7ESVXBw=
-github.com/heliantheons/aegis-go/guard v0.0.6 h1:gE7rtW4Drc4MxSdjv3M5Lf/RMATi17pdonu7RRTGJAk=
-github.com/heliantheons/aegis-go/guard v0.0.6/go.mod h1:40KcnAYflIvwI4z5tT1FPwj22YN8iJX0hb5euhElWh4=
+github.com/heliantheons/aegis-go/guard v0.0.7 h1:NwHSvYZRcuNI11uhMQWzY5cIX5kph54j930w1MuZLaQ=
+github.com/heliantheons/aegis-go/guard v0.0.7/go.mod h1:IXd3GFZhdYOf/LTC8mbvNRvjTbyOLTg0ZyJJibhXH/w=
 github.com/heliantheons/aegis-go/service v0.0.4 h1:AgLqp9i9PFVw0VurFYr28plI+++fGtilgZTd/B58DWk=
 github.com/heliantheons/aegis-go/service v0.0.4/go.mod h1:fURElPSQszC5BPx5L/FEmdNXnFCYvQ76oZyCQPAPvH8=
-github.com/heliantheons/aegis-go/utilities v0.0.6 h1:kSbzuZFZDB4HKE3ZU3n7sqwIYQu6t3K9QycWW7CQ5NY=
-github.com/heliantheons/aegis-go/utilities v0.0.6/go.mod h1:8a5JROm/8c7u0HNNR6KMVaP1LPMwhkg6j8hXfltqfqY=
+github.com/heliantheons/aegis-go/utilities v0.0.7 h1:dUxgQ9p7t9VsxQC4ywEEUVfhAHuvs6BKuKevKq3pziA=
+github.com/heliantheons/aegis-go/utilities v0.0.7/go.mod h1:8a5JROm/8c7u0HNNR6KMVaP1LPMwhkg6j8hXfltqfqY=
 github.com/heliantheons/common v0.0.11 h1:3o+k8QzGVipSxeDgJ8jCk0KAzoPNIlSE5CqY2O0y8Pg=
 github.com/heliantheons/common v0.0.11/go.mod h1:93nTW9mMxeBAwQ/NT6/uvGTZ1XaQGqAcAWj9ICB69tM=
 github.com/heliantheons/common/crypto/asymmetric v0.1.0 h1:2splEDeDy7nFu538l/ILvM1Am8Im5Nnj/4ELOl+xOUI=

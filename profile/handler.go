@@ -169,7 +169,7 @@ func (h *Handler) UpdateEmail(c *gin.Context) {
 		return
 	}
 
-	challengeToken := client.ExtractToken(c.GetHeader(client.ChallengeTokenHeader))
+	challengeToken := strings.TrimSpace(c.GetHeader(client.ChallengeTokenHeader))
 	if challengeToken == "" {
 		h.writeError(c, errors.NewInvalidRequest("X-Challenge-Token header is required"))
 		return
@@ -210,7 +210,7 @@ func (h *Handler) UpdatePhone(c *gin.Context) {
 		return
 	}
 
-	challengeToken := client.ExtractToken(c.GetHeader(client.ChallengeTokenHeader))
+	challengeToken := strings.TrimSpace(c.GetHeader(client.ChallengeTokenHeader))
 	if challengeToken == "" {
 		h.writeError(c, errors.NewInvalidRequest("X-Challenge-Token header is required"))
 		return
@@ -558,7 +558,7 @@ func (h *Handler) BeginPasswordReset(c *gin.Context) {
 		return
 	}
 
-	challengeToken := client.ExtractToken(c.GetHeader(client.ChallengeTokenHeader))
+	challengeToken := strings.TrimSpace(c.GetHeader(client.ChallengeTokenHeader))
 	if challengeToken == "" {
 		h.writeError(c, errors.NewInvalidRequest("X-Challenge-Token header is required"))
 		return

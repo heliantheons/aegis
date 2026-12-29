@@ -652,7 +652,7 @@ func TestUpdateEmailAndPhoneRequireVerifiedChallengeToken(t *testing.T) {
 	router.PUT("/api/unauth/phone", h.UpdatePhone)
 	router.DELETE("/api/unauth/phone", h.DeletePhone)
 
-	// 1. Update email succeeds with verified bind_email ChallengeToken
+	// 1. Update email succeeds with verified mfa:verify email-code ChallengeToken
 	emailReq := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/api/email", nil)
 	emailReq.Header.Set(client.ChallengeTokenHeader, "valid-email")
 	emailRec := httptest.NewRecorder()
