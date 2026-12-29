@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/mail"
+	"strings"
 	"time"
 
 	"github.com/heliantheons/aegis/internal/cache"
@@ -49,9 +50,12 @@ func (*EmailOTPProvider) Type() string {
 }
 
 func (p *EmailOTPProvider) Initiate(ctx context.Context, challenge *types.Challenge) error {
-	if _, err := mail.ParseAddress(challenge.Channel); err != nil {
+	trimmed := strings.TrimSpace(challenge.Channel)
+	addr, err := mail.ParseAddress(trimmed)
+	if err != nil || addr.Address != trimmed {
 		return fmt.Errorf("invalid email format: %s", challenge.Channel)
 	}
+	challenge.Channel = addr.Address
 	return p.sendOTP(ctx, challenge)
 }
 
@@ -139,7 +143,7 @@ func otpScene(typ string) string {
 		return "otp_bind_email"
 	case "change_email":
 		return "otp_change_email"
-	case "mfa":
+	case "mfa", "mfa:verify":
 		return "otp_mfa"
 	case "verify_identity":
 		return "otp_verify_identity"

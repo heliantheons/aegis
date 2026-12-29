@@ -42,6 +42,8 @@ func (p *WebAuthnProvider) Initiate(ctx context.Context, challenge *types.Challe
 	if err != nil {
 		return fmt.Errorf("resolve webauthn user: %w", err)
 	}
+	// 规范化为实际认证通过用户的 OpenID，避免将前端传入的任意 principal 直接写入 ChallengeToken.sub。
+	challenge.Channel = u.OpenID
 
 	existingCredentials, err := p.webauthnSvc.ListCredentials(ctx, u.OpenID)
 	if err != nil {

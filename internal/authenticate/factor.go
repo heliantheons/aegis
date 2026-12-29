@@ -94,6 +94,10 @@ func (a *FactorAuthenticator) Authenticate(ctx context.Context, flow *types.Auth
 		return false, autherrors.NewInvalidCredentials("proof is not a challenge token")
 	}
 
+	if ct.Channel() != types.ChannelType(a.Type()) {
+		return false, autherrors.NewInvalidRequestf("challenge token channel %q does not match factor %q", ct.Channel(), a.Type())
+	}
+
 	delegatingIDP := findDelegatingIDP(flow, a.Type())
 	if delegatingIDP == "" {
 		return false, autherrors.NewInvalidRequest("factor is not a delegate of any IDP")

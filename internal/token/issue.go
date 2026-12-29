@@ -105,6 +105,7 @@ func (s *Service) IssueSSOToken(
 func (s *Service) IssueChallengeToken(
 	ctx context.Context,
 	clientID, audience, subject, challengeType string,
+	channel ChannelType,
 	expiresIn time.Duration,
 ) (string, error) {
 	ct := NewClaimsBuilder().
@@ -114,7 +115,8 @@ func (s *Service) IssueChallengeToken(
 		ExpiresIn(expiresIn).
 		Build(NewChallengeTokenBuilder().
 			Subject(subject).
-			Type(challengeType))
+			Type(challengeType).
+			Channel(channel))
 
 	return s.Issue(ctx, ct)
 }

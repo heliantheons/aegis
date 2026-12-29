@@ -281,13 +281,13 @@ func (c *fakeUserCache) InvalidateUser(_ context.Context, openid string) {
 	c.invalidated = append(c.invalidated, openid)
 }
 
-func makeChallengeToken(audience, bizType, subject string) tokendef.Token {
+func makeChallengeToken(audience, bizType string, channel tokendef.ChannelType, subject string) tokendef.Token {
 	return tokendef.NewClaimsBuilder().
 		Issuer("https://aegis.example/api").
 		ClientID("piris").
 		Audience(audience).
 		ExpiresIn(5 * time.Minute).
-		Build(tokendef.NewChallengeTokenBuilder().Subject(subject).Type(bizType))
+		Build(tokendef.NewChallengeTokenBuilder().Subject(subject).Type(bizType).Channel(channel))
 }
 
 func makeUAT(audience, openid string) tokendef.Token {
@@ -412,12 +412,14 @@ func TestOPAQUEPasswordResetUnauthenticatedAndAuthenticatedFlows(t *testing.T) {
 	verifier := &fakeTokenVerifier{
 		tokens: map[string]tokendef.Token{
 			"alice-uat":            makeUAT("iris", "user-1"),
-			"valid-email-token":    makeChallengeToken("iris", ChallengeTypeResetPassword, "alice@example.com"),
-			"alice-totp-token":     makeChallengeToken("iris", ChallengeTypeResetPassword, "user-1"),
-			"bob-email-token":      makeChallengeToken("iris", ChallengeTypeResetPassword, "bob@example.com"),
-			"wrong-type-token":     makeChallengeToken("iris", "staff:verify", "alice@example.com"),
-			"wrong-audience-token": makeChallengeToken("hermes", ChallengeTypeResetPassword, "alice@example.com"),
-			"disabled-user-token":  makeChallengeToken("iris", ChallengeTypeResetPassword, "disabled@example.com"),
+			"valid-email-token":    makeChallengeToken("iris", ChallengeTypeResetPassword, tokendef.ChannelTypeEmailOTP, "alice@example.com"),
+			"alice-totp-token":     makeChallengeToken("iris", ChallengeTypeResetPassword, tokendef.ChannelTypeTOTP, "user-1"),
+			"alice-webauthn-token": makeChallengeToken("iris", ChallengeTypeResetPassword, tokendef.ChannelTypeWebAuthn, "user-1"),
+			"bob-email-token":      makeChallengeToken("iris", ChallengeTypeResetPassword, tokendef.ChannelTypeEmailOTP, "bob@example.com"),
+			"wrong-type-token":     makeChallengeToken("iris", "staff:verify", tokendef.ChannelTypeEmailOTP, "alice@example.com"),
+			"wrong-channel-token":  makeChallengeToken("iris", ChallengeTypeResetPassword, tokendef.ChannelTypeWechatMP, "13800138000"),
+			"wrong-audience-token": makeChallengeToken("hermes", ChallengeTypeResetPassword, tokendef.ChannelTypeEmailOTP, "alice@example.com"),
+			"disabled-user-token":  makeChallengeToken("iris", ChallengeTypeResetPassword, tokendef.ChannelTypeEmailOTP, "disabled@example.com"),
 		},
 	}
 
@@ -528,7 +530,18 @@ func TestOPAQUEPasswordResetUnauthenticatedAndAuthenticatedFlows(t *testing.T) {
 		t.Fatalf("authenticated own TOTP begin status = %d, want 200, body=%s", ownRec.Code, ownRec.Body.String())
 	}
 
-	// 4. Reject wrong type, wrong audience, disabled user, and missing header
+	// 3b. Authenticated own WebAuthn challenge token succeeds
+	ownWebAuthnRec := doJSON(t, router, http.MethodPost, "/api/password", map[string]string{
+		client.AuthorizationHeader:  "Bearer alice-uat",
+		client.ChallengeTokenHeader: "alice-webauthn-token",
+	}, map[string]any{
+		"registration_request": regReqB64,
+	})
+	if ownWebAuthnRec.Code != http.StatusOK {
+		t.Fatalf("authenticated own WebAuthn begin status = %d, want 200, body=%s", ownWebAuthnRec.Code, ownWebAuthnRec.Body.String())
+	}
+
+	// 4. Reject wrong type, wrong channel, wrong audience, disabled user, and missing header
 	for _, tc := range []struct {
 		name   string
 		token  string
@@ -536,6 +549,7 @@ func TestOPAQUEPasswordResetUnauthenticatedAndAuthenticatedFlows(t *testing.T) {
 	}{
 		{"missing challenge header", "", http.StatusBadRequest},
 		{"wrong challenge type", "wrong-type-token", http.StatusUnprocessableEntity},
+		{"wrong challenge channel", "wrong-channel-token", http.StatusUnprocessableEntity},
 		{"wrong audience", "wrong-audience-token", http.StatusUnprocessableEntity},
 		{"disabled user", "disabled-user-token", http.StatusForbidden},
 	} {
@@ -609,19 +623,23 @@ func TestUpdateEmailAndPhoneRequireVerifiedChallengeToken(t *testing.T) {
 	userCache := &fakeUserCache{}
 	verifier := &fakeTokenVerifier{
 		tokens: map[string]tokendef.Token{
-			"valid-email":        makeChallengeToken("iris", ChallengeTypeBindEmail, "new@example.com"),
-			"taken-email":        makeChallengeToken("iris", ChallengeTypeBindEmail, "taken@example.com"),
-			"email-wrong-type":   makeChallengeToken("iris", ChallengeTypeResetPassword, "new@example.com"),
-			"email-wrong-aud":    makeChallengeToken("hermes", ChallengeTypeBindEmail, "new@example.com"),
-			"email-bad-subject":  makeChallengeToken("iris", ChallengeTypeBindEmail, "13800138000"),
-			"email-display-name": makeChallengeToken("iris", ChallengeTypeBindEmail, "Alice <alice@example.com>"),
-			"valid-phone":        makeChallengeToken("iris", ChallengeTypeBindPhone, "13800138000"),
-			"valid-e164-phone":   makeChallengeToken("iris", ChallengeTypeBindPhone, "+8613800138001"),
-			"taken-phone":        makeChallengeToken("iris", ChallengeTypeBindPhone, "13900139000"),
-			"phone-wrong-type":   makeChallengeToken("iris", ChallengeTypeBindEmail, "13800138000"),
-			"phone-wrong-aud":    makeChallengeToken("ambrosia", ChallengeTypeBindPhone, "13800138000"),
-			"phone-bad-subject":  makeChallengeToken("iris", ChallengeTypeBindPhone, "new@example.com"),
-			"phone-short":        makeChallengeToken("iris", ChallengeTypeBindPhone, "12345"),
+			"valid-email":         makeChallengeToken("iris", ChallengeTypeMFAVerify, tokendef.ChannelTypeEmailOTP, "new@example.com"),
+			"taken-email":         makeChallengeToken("iris", ChallengeTypeMFAVerify, tokendef.ChannelTypeEmailOTP, "taken@example.com"),
+			"email-wrong-type":    makeChallengeToken("iris", ChallengeTypeResetPassword, tokendef.ChannelTypeEmailOTP, "new@example.com"),
+			"email-wrong-channel": makeChallengeToken("iris", ChallengeTypeMFAVerify, tokendef.ChannelTypeTOTP, "new@example.com"),
+			"email-wrong-aud":     makeChallengeToken("hermes", ChallengeTypeMFAVerify, tokendef.ChannelTypeEmailOTP, "new@example.com"),
+			"email-bad-subject":   makeChallengeToken("iris", ChallengeTypeMFAVerify, tokendef.ChannelTypeEmailOTP, "13800138000"),
+			"email-display-name":  makeChallengeToken("iris", ChallengeTypeMFAVerify, tokendef.ChannelTypeEmailOTP, "Alice <alice@example.com>"),
+			"valid-phone":         makeChallengeToken("iris", ChallengeTypeMFAVerify, tokendef.ChannelTypeWechatMP, "13800138000"),
+			"valid-ttmp-phone":    makeChallengeToken("iris", ChallengeTypeMFAVerify, tokendef.ChannelTypeTTMP, "13800138002"),
+			"valid-e164-phone":    makeChallengeToken("iris", ChallengeTypeMFAVerify, tokendef.ChannelTypeSmsOTP, "+8613800138001"),
+			"taken-phone":         makeChallengeToken("iris", ChallengeTypeMFAVerify, tokendef.ChannelTypeWechatMP, "13900139000"),
+			"phone-wrong-type":    makeChallengeToken("iris", ChallengeTypeResetPassword, tokendef.ChannelTypeSmsOTP, "13800138000"),
+			"phone-wrong-channel": makeChallengeToken("iris", ChallengeTypeMFAVerify, tokendef.ChannelTypeEmailOTP, "13800138000"),
+			"phone-totp-channel":  makeChallengeToken("iris", ChallengeTypeMFAVerify, tokendef.ChannelTypeTOTP, "user-1"),
+			"phone-wrong-aud":     makeChallengeToken("ambrosia", ChallengeTypeMFAVerify, tokendef.ChannelTypeWechatMP, "13800138000"),
+			"phone-bad-subject":   makeChallengeToken("iris", ChallengeTypeMFAVerify, tokendef.ChannelTypeSmsOTP, "new@example.com"),
+			"phone-short":         makeChallengeToken("iris", ChallengeTypeMFAVerify, tokendef.ChannelTypeSmsOTP, "12345"),
 		},
 	}
 
@@ -659,12 +677,13 @@ func TestUpdateEmailAndPhoneRequireVerifiedChallengeToken(t *testing.T) {
 		t.Fatalf("replayed PUT /api/email status = %d, want 422", replayEmailRec.Code)
 	}
 
-	// 2. Update phone succeeds with domestic and E.164 verified bind_phone ChallengeTokens
+	// 2. Update phone succeeds with wxmp, ttmp, and sms-code verified ChallengeTokens
 	for _, tc := range []struct {
 		token string
 		want  string
 	}{
 		{"valid-phone", "13800138000"},
+		{"valid-ttmp-phone", "13800138002"},
 		{"valid-e164-phone", "+8613800138001"},
 	} {
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/api/phone", nil)
@@ -707,9 +726,9 @@ func TestUpdateEmailAndPhoneRequireVerifiedChallengeToken(t *testing.T) {
 		t.Fatalf("DELETE /api/phone returned phone = %q, want empty", afterDel.Phone)
 	}
 
-	// Cache was invalidated for each successful write (1 email + 2 phones + 1 delete)
-	if len(userCache.invalidated) != 4 {
-		t.Fatalf("userCache.invalidated = %v, want 4 invalidations", userCache.invalidated)
+	// Cache was invalidated for each successful write (1 email + 3 phones + 1 delete)
+	if len(userCache.invalidated) != 5 {
+		t.Fatalf("userCache.invalidated = %v, want 5 invalidations", userCache.invalidated)
 	}
 
 	// 4. Error matrix for /api/email, /api/phone, and unauthenticated endpoints
@@ -726,11 +745,14 @@ func TestUpdateEmailAndPhoneRequireVerifiedChallengeToken(t *testing.T) {
 		{"email missing header", http.MethodPut, "/api/email", "", http.StatusBadRequest},
 		{"phone missing header", http.MethodPut, "/api/phone", "", http.StatusBadRequest},
 		{"email wrong type", http.MethodPut, "/api/email", "email-wrong-type", http.StatusUnprocessableEntity},
+		{"email wrong channel", http.MethodPut, "/api/email", "email-wrong-channel", http.StatusUnprocessableEntity},
 		{"email wrong audience", http.MethodPut, "/api/email", "email-wrong-aud", http.StatusUnprocessableEntity},
 		{"email invalid subject", http.MethodPut, "/api/email", "email-bad-subject", http.StatusUnprocessableEntity},
 		{"email display name subject", http.MethodPut, "/api/email", "email-display-name", http.StatusUnprocessableEntity},
 		{"email already bound", http.MethodPut, "/api/email", "taken-email", http.StatusConflict},
 		{"phone wrong type", http.MethodPut, "/api/phone", "phone-wrong-type", http.StatusUnprocessableEntity},
+		{"phone wrong channel email", http.MethodPut, "/api/phone", "phone-wrong-channel", http.StatusUnprocessableEntity},
+		{"phone wrong channel totp", http.MethodPut, "/api/phone", "phone-totp-channel", http.StatusUnprocessableEntity},
 		{"phone wrong audience", http.MethodPut, "/api/phone", "phone-wrong-aud", http.StatusUnprocessableEntity},
 		{"phone invalid subject", http.MethodPut, "/api/phone", "phone-bad-subject", http.StatusUnprocessableEntity},
 		{"phone too short", http.MethodPut, "/api/phone", "phone-short", http.StatusUnprocessableEntity},
