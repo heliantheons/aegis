@@ -11,6 +11,7 @@ import (
 
 	pquerna_totp "github.com/pquerna/otp/totp"
 
+	"github.com/heliantheons/aegis/internal/authenticator"
 	"github.com/heliantheons/aegis/internal/cache"
 	"github.com/heliantheons/aegis/models"
 	"github.com/heliantheons/aegis/rpc/hermes"
@@ -122,14 +123,14 @@ func (s *Service) ConfirmEnrollment(ctx context.Context, openid, uid, code strin
 	return nil
 }
 
-func (s *Service) VerifyCode(ctx context.Context, openid, code string) (bool, error) {
+func (s *Service) VerifyCode(ctx context.Context, openid, code string) error {
 	if code == "" || openid == "" {
-		return false, nil
+		return authenticator.ErrVerificationFailed
 	}
 
 	creds, err := s.credentials.ListUserCredentialsByType(ctx, openid, string(models.CredentialTypeTOTP))
 	if err != nil {
-		return false, fmt.Errorf("query totp credentials: %w", err)
+		return fmt.Errorf("query totp credentials: %w", err)
 	}
 	for i := range creds {
 		if !isActiveTOTPCredential(&creds[i]) {
@@ -137,12 +138,12 @@ func (s *Service) VerifyCode(ctx context.Context, openid, code string) (bool, er
 		}
 		if pquerna_totp.Validate(code, creds[i].Secret) {
 			logger.Infof("[TOTP] 验证成功 - OpenID: %s", openid)
-			return true, nil
+			return nil
 		}
 	}
 
 	logger.Debugf("[TOTP] 验证失败 - OpenID: %s", openid)
-	return false, nil
+	return authenticator.ErrVerificationFailed
 }
 
 func isActiveTOTPCredential(c *models.UserCredential) bool {

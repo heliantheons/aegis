@@ -148,44 +148,44 @@ func (s *Service) Initiate(ctx context.Context, flow *types.AuthFlow, params jso
 //   - 认证前预检账号失败状态（锁定返回 429，未完成人机验证返回 ErrCaptchaRequired）
 //   - 仅在凭证失败后计数；达人机验证阈值时挂载 captcha 前置并返回 ErrCaptchaRequired，达锁定阈值返回 429
 //   - 认证成功后重置该账号的失败计数
-func (s *Service) Authenticate(ctx context.Context, flow *types.AuthFlow, params ...any) (bool, error) {
+func (s *Service) Authenticate(ctx context.Context, flow *types.AuthFlow, params ...any) error {
 	if !flow.CanAuthenticate() {
-		return false, autherrors.NewFlowInvalid("flow state does not allow authentication")
+		return autherrors.NewFlowInvalid("flow state does not allow authentication")
 	}
 
 	auth, ok := authenticator.GlobalRegistry().Get(flow.Connection)
 	if !ok {
-		return false, autherrors.NewInvalidRequestf("unsupported connection: %s", flow.Connection)
+		return autherrors.NewInvalidRequestf("unsupported connection: %s", flow.Connection)
 	}
 	if err := validateStrategy(flow, auth); err != nil {
-		return false, err
+		return err
 	}
 
 	principal := extractStringParam(params, 1)
 	trackLoginAC := auth.ConnectionType() == types.ConnTypeIDP && strings.TrimSpace(principal) != ""
 	if trackLoginAC {
 		if err := s.checkLoginProbe(ctx, flow, principal); err != nil {
-			return false, err
+			return err
 		}
 	}
 
-	success, err := auth.Authenticate(ctx, flow, params...)
-	if err != nil && !isCredentialFailure(err) {
-		return false, err
-	}
-	if success && err == nil {
+	err := auth.Authenticate(ctx, flow, params...)
+	if err == nil {
 		if trackLoginAC {
 			s.ac.ResetLoginFailure(ctx, flow, principal)
 		}
 		logger.Infof("[Authenticate] 认证成功 - FlowID: %s, Connection: %s", flow.ID, flow.Connection)
-		return true, nil
+		return nil
+	}
+	if !isCredentialFailure(err) {
+		return err
 	}
 	if trackLoginAC {
 		if acErr := s.handleLoginFailure(ctx, flow, principal); acErr != nil {
-			return false, acErr
+			return acErr
 		}
 	}
-	return false, err
+	return err
 }
 
 // ==================== 辅助方法 ====================

@@ -22,9 +22,9 @@ type Provider interface {
 	// Initiate 执行副作用（发邮件等），所有上下文数据从 challenge 引用获取
 	Initiate(ctx context.Context, challenge *types.Challenge) error
 
-	// Verify 验证认证因子凭证
+	// Verify 验证认证因子凭证；业务凭证不匹配时返回 authenticator.ErrVerificationFailed
 	// proof: 验证凭证（OTP code / WebAuthn response 等）
-	Verify(ctx context.Context, challenge *types.Challenge, proof string) (bool, error)
+	Verify(ctx context.Context, challenge *types.Challenge, proof string) error
 
 	// Prepare 准备前端所需的公开配置
 	Prepare() *types.ConnectionConfig

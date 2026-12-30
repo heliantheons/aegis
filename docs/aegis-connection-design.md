@@ -174,7 +174,7 @@ LoginRequest:
 统一认证器接口：
 - `Type() string`: 返回类型标识
 - `Prepare() *ConnectionConfig`: 返回前端公开配置
-- `Authenticate(ctx, flow, params...) (bool, error)`: 执行认证
+- `Authenticate(ctx, flow, params...) error`: 执行认证（返回 `nil` 表示成功）
 
 ---
 
@@ -568,7 +568,7 @@ FactorAuthenticator 在验证成功后会同时标记：
 新增 delegate 类型（如 sms-code）的步骤：
 
 1. **实现 factor.Provider**：创建 `SmsOTPProvider`，实现 `Type() / Initiate() / Verify() / Prepare()`
-2. **注册到 Registry**：`NewFactorAuthenticator(smsOTPProvider, ac, tokenVerifier)` → `registry.Register(...)`
+2. **注册到 Registry**：`NewFactorAuthenticator(smsOTPProvider, tokenVerifier)` → `registry.Register(...)`
 3. **数据库配置**：在 `t_application_idp_config.delegate` 字段中添加 `sms-code`
 4. **不需要修改任何 IDP Provider**：只要 IDP 实现了 `IdentityResolver`（如 user、staff），delegate 机制自动生效
 

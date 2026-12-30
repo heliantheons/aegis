@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/heliantheons/aegis/internal/authenticator"
 	"github.com/heliantheons/aegis/internal/types"
 )
 
@@ -12,7 +13,7 @@ var (
 )
 
 type TOTPVerifier interface {
-	VerifyCode(ctx context.Context, openid, code string) (bool, error)
+	VerifyCode(ctx context.Context, openid, code string) error
 }
 
 // TOTPFactor TOTP 认证因子
@@ -41,13 +42,9 @@ func (p *TOTPFactor) Initiate(_ context.Context, challenge *types.Challenge) err
 
 // Verify 验证 TOTP 验证码
 // proof: TOTP 码
-func (p *TOTPFactor) Verify(ctx context.Context, challenge *types.Challenge, proof string) (bool, error) {
-	if proof == "" {
-		return false, nil
-	}
-
-	if challenge == nil || challenge.Channel == "" {
-		return false, nil
+func (p *TOTPFactor) Verify(ctx context.Context, challenge *types.Challenge, proof string) error {
+	if proof == "" || challenge == nil || challenge.Channel == "" {
+		return authenticator.ErrVerificationFailed
 	}
 
 	return p.verifier.VerifyCode(ctx, challenge.Channel, proof)

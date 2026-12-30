@@ -90,7 +90,7 @@ func TestChallengeTokenPersistsAndConsumesJTI(t *testing.T) {
 		ExpiresIn(5 * time.Minute).
 		Build(NewChallengeTokenBuilder().
 			Subject("alice@example.com").
-			Type("reset_password").
+			Type("staff:reset").
 			Channel(tokendef.ChannelTypeEmailOTP))
 
 	raw, err := svc.Issue(context.Background(), ct)
@@ -119,8 +119,8 @@ func TestChallengeTokenPersistsAndConsumesJTI(t *testing.T) {
 	if !ok {
 		t.Fatalf("Verify() returned %T, want *ChallengeToken", verified)
 	}
-	if verifiedCT.Subject() != "alice@example.com" || verifiedCT.GetType() != "reset_password" || verifiedCT.Channel() != tokendef.ChannelTypeEmailOTP {
-		t.Fatalf("verified challenge token = (%q, %q, %q), want (alice@example.com, reset_password, email-code)", verifiedCT.Subject(), verifiedCT.GetType(), verifiedCT.Channel())
+	if verifiedCT.Subject() != "alice@example.com" || verifiedCT.GetType() != "staff:reset" || verifiedCT.Channel() != tokendef.ChannelTypeEmailOTP {
+		t.Fatalf("verified challenge token = (%q, %q, %q), want (alice@example.com, staff:reset, email-code)", verifiedCT.Subject(), verifiedCT.GetType(), verifiedCT.Channel())
 	}
 	if redisStub.count() != 0 {
 		t.Fatalf("stored jti count after verify = %d, want 0", redisStub.count())
@@ -139,7 +139,7 @@ func TestChallengeTokenPersistsAndConsumesJTI(t *testing.T) {
 		ExpiresIn(5 * time.Minute).
 		Build(NewChallengeTokenBuilder().
 			Subject("alice@example.com").
-			Type("reset_password").
+			Type("staff:reset").
 			Channel(tokendef.ChannelTypeEmailOTP))
 	pasetoToken, err := tokendef.Build(unrecorded)
 	if err != nil {

@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gin-gonic/gin/binding"
@@ -378,41 +379,30 @@ func (h *Handler) InitiateChallenge(c *gin.Context) {
 
 	ctx := helpers.WithRemoteIP(c.Request.Context(), c.ClientIP())
 
-	chType := types.ChannelType(req.ChannelType)
-	if !chType.IsValid() {
-		h.errorResponse(c, autherrors.NewInvalidRequestf("unsupported channel_type %q", req.ChannelType))
-		return
-	}
-
-	if chType.IsExchange() {
-		if strings.TrimSpace(req.Channel) == "" {
-			h.errorResponse(c, autherrors.NewInvalidRequest("channel is required for exchange challenge"))
-			return
-		}
-		h.handleExchange(c, ctx, &req, chType)
-		return
-	}
-
-	if err := h.resolveChallengeChannel(c, &req, chType); err != nil {
-		h.errorResponse(c, err)
-		return
-	}
-
-	// 1. 获取 ServiceChallengeSetting
-	setting, err := h.challengeSvc.GetServiceChallengeSetting(ctx, req.Audience, req.Type)
+	// 1. 校验请求通道格式与登录态（totp / mfa:verify）
+	chType, err := h.resolveChallengeChannel(c, &req)
 	if err != nil {
-		if errs.IsKind(err, errs.KindNotFound) {
-			h.errorResponse(c, autherrors.NewInvalidRequestf("challenge type %q is not configured for service %s", req.Type, req.Audience))
-			return
-		}
 		h.errorResponse(c, err)
 		return
 	}
 
-	// 2. 创建 Challenge（携带 Limits 和 IP）
+	// 2. 校验 client_id、服务 Challenge 配置与 channel_type 白名单
+	setting, err := h.challengeSvc.Validate(ctx, &req)
+	if err != nil {
+		h.errorResponse(c, err)
+		return
+	}
+
+	// 3. Exchange 路径（code → principal → 账号校验 → ChallengeToken）
+	if chType.IsExchange() {
+		h.handleExchange(c, ctx, &req, chType, setting)
+		return
+	}
+
+	// 4. 创建 Challenge（携带 Limits 和 IP）
 	ch := req.NewChallenge(setting, c.ClientIP())
 
-	// 3. 访问控制预检（锁定返回 429，命中人机验证则挂载 captcha 前置条件）
+	// 5. 访问控制预检（锁定返回 429，命中人机验证则挂载 captcha 前置条件）
 	decision, err := h.challengeSvc.Probe(ctx, ch)
 	if err != nil {
 		h.errorResponse(c, err)
@@ -1082,13 +1072,8 @@ func (h *Handler) issueSSOCookie(c *gin.Context, ctx context.Context, flow *type
 
 // --- Challenge 引用链 ---
 
-// handleExchange 处理 Exchange 类 channel_type（code → principal → ChallengeToken）
-func (h *Handler) handleExchange(c *gin.Context, ctx context.Context, req *challenge.InitiateRequest, chType types.ChannelType) {
-	if req.Type == "" {
-		h.errorResponse(c, autherrors.NewInvalidRequest("type is required for exchange challenge"))
-		return
-	}
-
+// handleExchange 处理 Exchange 类 channel_type（code → principal → 账号校验 → ChallengeToken）
+func (h *Handler) handleExchange(c *gin.Context, ctx context.Context, req *challenge.InitiateRequest, chType types.ChannelType, setting *models.ServiceChallengeSetting) {
 	// 将 appID 注入 context，供 IDP provider 动态解析密钥
 	exchangeCtx := idp.WithAppID(ctx, req.ClientID)
 	principal, err := h.challengeSvc.Exchange(exchangeCtx, req.ChannelType, req.Channel)
@@ -1097,7 +1082,19 @@ func (h *Handler) handleExchange(c *gin.Context, ctx context.Context, req *chall
 		return
 	}
 
+	if err := h.checkChallengeAccount(ctx, req.Type, chType, principal); err != nil {
+		if errors.Is(err, errChallengeAccountIneligible) {
+			h.errorResponse(c, autherrors.NewInvalidCredentials("verification failed"))
+			return
+		}
+		h.errorResponse(c, err)
+		return
+	}
+
 	expiresIn := config.GetChallengeBusinessExpiresIn()
+	if setting != nil && setting.ExpiresIn > 0 {
+		expiresIn = time.Duration(setting.ExpiresIn) * time.Second
+	}
 
 	tokenStr, err := h.tokenSvc.IssueChallengeToken(ctx, req.ClientID, req.Audience, principal, req.Type, chType, expiresIn)
 	if err != nil {
@@ -1112,10 +1109,37 @@ func (h *Handler) handleExchange(c *gin.Context, ctx context.Context, req *chall
 	})
 }
 
-func (h *Handler) resolveChallengeChannel(c *gin.Context, req *challenge.InitiateRequest, chType types.ChannelType) error {
+func (h *Handler) resolveChallengeChannel(c *gin.Context, req *challenge.InitiateRequest) (types.ChannelType, error) {
+	chType := types.ChannelType(req.ChannelType)
+	if !chType.IsValid() {
+		return "", autherrors.NewInvalidRequestf("unsupported channel_type %q", req.ChannelType)
+	}
+	req.Type = strings.TrimSpace(req.Type)
+	if req.Type == "" {
+		return "", autherrors.NewInvalidRequest("type is required")
+	}
+
 	req.Channel = strings.TrimSpace(req.Channel)
-	switch chType {
-	case types.ChannelTypeTOTP:
+	if err := h.bindChallengeChannel(c, req, chType); err != nil {
+		return "", err
+	}
+	if req.Type == profile.ChallengeTypeMFAVerify && chType != types.ChannelTypeTOTP {
+		if _, err := h.requireAuthenticatedOpenID(c, req.Audience); err != nil {
+			return "", err
+		}
+	}
+	return chType, nil
+}
+
+func (h *Handler) bindChallengeChannel(c *gin.Context, req *challenge.InitiateRequest, chType types.ChannelType) error {
+	switch {
+	case chType.IsExchange():
+		if req.Channel == "" {
+			return autherrors.NewInvalidRequest("channel is required for exchange challenge")
+		}
+		return nil
+
+	case chType == types.ChannelTypeTOTP:
 		if req.Channel != "" {
 			return autherrors.NewInvalidRequest("channel is not allowed for totp")
 		}
@@ -1126,21 +1150,15 @@ func (h *Handler) resolveChallengeChannel(c *gin.Context, req *challenge.Initiat
 		req.Channel = openID
 		return nil
 
-	case types.ChannelTypeWebAuthn:
-		openID, err := h.optionalAuthenticatedOpenID(c, req.Audience)
+	case chType == types.ChannelTypeWebAuthn:
+		return h.bindWebAuthnChannel(c, req)
+
+	case chType == types.ChannelTypeEmailOTP || chType == types.ChannelTypeSmsOTP:
+		normalized, err := normalizeContactChannel(chType, req.Channel)
 		if err != nil {
 			return err
 		}
-		if openID != "" {
-			if req.Channel != "" {
-				return autherrors.NewInvalidRequest("channel is not allowed for authenticated webauthn")
-			}
-			req.Channel = openID
-			return nil
-		}
-		if req.Channel == "" {
-			return autherrors.NewInvalidRequest("channel is required for unauthenticated webauthn")
-		}
+		req.Channel = normalized
 		return nil
 
 	default:
@@ -1149,6 +1167,41 @@ func (h *Handler) resolveChallengeChannel(c *gin.Context, req *challenge.Initiat
 		}
 		return nil
 	}
+}
+
+func (h *Handler) bindWebAuthnChannel(c *gin.Context, req *challenge.InitiateRequest) error {
+	openID, err := h.optionalAuthenticatedOpenID(c, req.Audience)
+	if err != nil {
+		return err
+	}
+	if openID != "" {
+		if req.Channel != "" {
+			return autherrors.NewInvalidRequest("channel is not allowed for authenticated webauthn")
+		}
+		req.Channel = openID
+		return nil
+	}
+	if req.Channel == "" {
+		return autherrors.NewInvalidRequest("channel is required for unauthenticated webauthn")
+	}
+	return nil
+}
+
+func normalizeContactChannel(chType types.ChannelType, raw string) (string, error) {
+	if raw == "" {
+		return "", autherrors.NewInvalidRequest("channel is required")
+	}
+	if chType == types.ChannelTypeEmailOTP {
+		email, ok := user.ParseEmail(raw)
+		if !ok {
+			return "", autherrors.NewInvalidRequest("invalid email format")
+		}
+		return email, nil
+	}
+	if !user.IsValidPhone(raw) {
+		return "", autherrors.NewInvalidRequest("invalid phone format")
+	}
+	return raw, nil
 }
 
 func (h *Handler) requireAuthenticatedOpenID(c *gin.Context, audience string) (string, error) {
@@ -1190,13 +1243,12 @@ func (h *Handler) handlePrerequisiteVerification(c *gin.Context, ctx context.Con
 		return
 	}
 
-	verified, err := h.challengeSvc.Verify(ctx, ch, req)
-	if err != nil {
+	if err := h.challengeSvc.Verify(ctx, ch, req); err != nil {
+		if errors.Is(err, authenticator.ErrVerificationFailed) {
+			h.errorResponse(c, autherrors.NewInvalidRequest("prerequisite verification failed"))
+			return
+		}
 		h.errorResponse(c, err)
-		return
-	}
-	if !verified {
-		h.errorResponse(c, autherrors.NewInvalidRequest("prerequisite verification failed"))
 		return
 	}
 
@@ -1232,25 +1284,23 @@ func (h *Handler) handleMainVerification(c *gin.Context, ctx context.Context, ch
 		return
 	}
 
-	verified, err := h.challengeSvc.Verify(ctx, ch, req)
-	if err != nil {
+	if err := h.challengeSvc.Verify(ctx, ch, req); err != nil {
+		if errors.Is(err, authenticator.ErrVerificationFailed) {
+			h.eventPublisher().PublishChallengeFailed(ctx, ch, c.ClientIP(), "invalid_proof")
+			failDecision, strikeErr := h.challengeSvc.RecordFailure(ctx, ch)
+			if strikeErr != nil {
+				h.errorResponse(c, strikeErr)
+				return
+			}
+			if failDecision.Has(aegisac.RateLimited) {
+				h.errorResponse(c, autherrors.NewTooManyRequests(failDecision.RetryAfter))
+				return
+			}
+			h.errorResponse(c, autherrors.NewInvalidCredentials("verification failed"))
+			return
+		}
 		h.eventPublisher().PublishChallengeFailed(ctx, ch, c.ClientIP(), "verify_error")
 		h.errorResponse(c, err)
-		return
-	}
-
-	if !verified {
-		h.eventPublisher().PublishChallengeFailed(ctx, ch, c.ClientIP(), "invalid_proof")
-		failDecision, strikeErr := h.challengeSvc.RecordFailure(ctx, ch)
-		if strikeErr != nil {
-			h.errorResponse(c, strikeErr)
-			return
-		}
-		if failDecision.Has(aegisac.RateLimited) {
-			h.errorResponse(c, autherrors.NewTooManyRequests(failDecision.RetryAfter))
-			return
-		}
-		h.errorResponse(c, autherrors.NewInvalidRequest("verification failed"))
 		return
 	}
 
@@ -1296,7 +1346,23 @@ func ensureIDPEnabled(flow *types.AuthFlow, connection string) error {
 	return nil
 }
 
+var errChallengeAccountIneligible = errors.New("challenge account ineligible")
+
 func (h *Handler) initiateChallenge(ctx context.Context, ch *types.Challenge) error {
+	if err := h.challengeSvc.ProbeCreateRate(ctx, ch); err != nil {
+		return err
+	}
+	if err := h.checkChallengeAccount(ctx, ch.Type, ch.ChannelType, ch.Channel); err != nil {
+		if errors.Is(err, errChallengeAccountIneligible) {
+			if err := h.challengeSvc.Save(ctx, ch); err != nil {
+				return err
+			}
+			logger.Infof("[Challenge] 目标账号不满足发送条件，已静默创建占位 Challenge: id=%s type=%s channel_type=%s", ch.ID, ch.Type, ch.ChannelType)
+			return nil
+		}
+		return err
+	}
+
 	if err := h.challengeSvc.Initiate(ctx, ch); err != nil {
 		return err
 	}
@@ -1309,6 +1375,59 @@ func (h *Handler) initiateChallenge(ctx context.Context, ch *types.Challenge) er
 	if err := h.eventPublisher().PublishChallengeInitiated(ctx, ch, ch.IP); err != nil {
 		logger.Errorf("[Challenge] 发布发起事件失败: id=%s channel_type=%s err=%v", ch.ID, ch.ChannelType, err)
 		return fmt.Errorf("dispatch verification challenge: %w", err)
+	}
+	return nil
+}
+
+// requiredChallengeIDP 返回已约定 Challenge 业务类型要求目标账号必须具备的 IDP 身份；
+// 返回空串表示不前置校验账号存在性（如已登录态 mfa:verify 绑定新联系方式）。
+func requiredChallengeIDP(challengeType string) string {
+	switch challengeType {
+	case types.ConnStaff + ":verify", profile.ChallengeTypeStaffReset:
+		return types.ConnStaff
+	case types.ConnUser + ":verify", profile.ChallengeTypeUserReset:
+		return types.ConnUser
+	default:
+		return ""
+	}
+}
+
+func (h *Handler) checkChallengeAccount(ctx context.Context, challengeType string, chType types.ChannelType, channel string) error {
+	if !chType.IsEmail() && !chType.IsMobile() {
+		return nil
+	}
+	requiredIDP := requiredChallengeIDP(challengeType)
+	if requiredIDP == "" {
+		return nil
+	}
+	if h.userSvc == nil {
+		return errs.Internal(errors.New("user service is required for challenge existence check"))
+	}
+
+	var (
+		u   *models.UserWithDecrypted
+		err error
+	)
+	if chType.IsEmail() {
+		u, err = h.userSvc.FindUserByEmail(ctx, channel)
+	} else {
+		u, err = h.userSvc.FindUserByPhone(ctx, channel)
+	}
+	if err != nil {
+		if errs.IsKind(err, errs.KindNotFound) {
+			return errChallengeAccountIneligible
+		}
+		return err
+	}
+	if u == nil || !u.IsActive() {
+		return errChallengeAccountIneligible
+	}
+	idpTypes, err := h.userSvc.GetIdentityTypes(ctx, u.OpenID)
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(idpTypes, requiredIDP) {
+		return errChallengeAccountIneligible
 	}
 	return nil
 }

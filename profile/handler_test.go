@@ -87,8 +87,23 @@ func (f *fakeHermesConn) Invoke(_ context.Context, method string, args, reply an
 		}
 		for _, u := range f.users {
 			if u.Email != nil && strings.EqualFold(*u.Email, req.GetEmail()) {
-				proto.Merge(replyMsg, &hermesv1.DecryptedUser{User: proto.CloneOf(u)})
+				proto.Merge(replyMsg, &hermesv1.DecryptedUser{User: proto.CloneOf(u), Phone: f.phones[u.Openid]})
 				return nil
+			}
+		}
+		return status.Error(codes.NotFound, "user not found")
+
+	case hermesv1.UserService_GetByPhonePlain_FullMethodName:
+		req, ok := args.(*hermesv1.GetByPhonePlainRequest)
+		if !ok {
+			return status.Error(codes.InvalidArgument, "invalid request type")
+		}
+		for openid, phone := range f.phones {
+			if phone == req.GetPhone() {
+				if u, exists := f.users[openid]; exists {
+					proto.Merge(replyMsg, &hermesv1.DecryptedUser{User: proto.CloneOf(u), Phone: phone})
+					return nil
+				}
 			}
 		}
 		return status.Error(codes.NotFound, "user not found")
@@ -402,24 +417,29 @@ func TestGetProfileAndUpdateProfileRejectsLegacyPasswordField(t *testing.T) {
 func TestOPAQUEPasswordResetUnauthenticatedAndAuthenticatedFlows(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
-	hermesClient := hermes.New(newFakeHermesConn(
+	conn := newFakeHermesConn(
 		&hermesv1.User{Openid: "user-1", Email: ptrStr("alice@example.com"), Status: 0},
 		&hermesv1.User{Openid: "user-2", Email: ptrStr("bob@example.com"), Status: 0},
 		&hermesv1.User{Openid: "user-disabled", Email: ptrStr("disabled@example.com"), Status: 1},
-	))
+	)
+	conn.phones["user-2"] = "13800138000"
+	hermesClient := hermes.New(conn)
 	opaqueSvc := newTestOPAQUEService(t, hermesClient)
 	userCache := &fakeUserCache{}
 	verifier := &fakeTokenVerifier{
 		tokens: map[string]tokendef.Token{
-			"alice-uat":            makeUAT("iris", "user-1"),
-			"valid-email-token":    makeChallengeToken("iris", ChallengeTypeResetPassword, tokendef.ChannelTypeEmailOTP, "alice@example.com"),
-			"alice-totp-token":     makeChallengeToken("iris", ChallengeTypeResetPassword, tokendef.ChannelTypeTOTP, "user-1"),
-			"alice-webauthn-token": makeChallengeToken("iris", ChallengeTypeResetPassword, tokendef.ChannelTypeWebAuthn, "user-1"),
-			"bob-email-token":      makeChallengeToken("iris", ChallengeTypeResetPassword, tokendef.ChannelTypeEmailOTP, "bob@example.com"),
-			"wrong-type-token":     makeChallengeToken("iris", "staff:verify", tokendef.ChannelTypeEmailOTP, "alice@example.com"),
-			"wrong-channel-token":  makeChallengeToken("iris", ChallengeTypeResetPassword, tokendef.ChannelTypeWechatMP, "13800138000"),
-			"wrong-audience-token": makeChallengeToken("hermes", ChallengeTypeResetPassword, tokendef.ChannelTypeEmailOTP, "alice@example.com"),
-			"disabled-user-token":  makeChallengeToken("iris", ChallengeTypeResetPassword, tokendef.ChannelTypeEmailOTP, "disabled@example.com"),
+			"alice-uat":             makeUAT("iris", "user-1"),
+			"valid-email-token":     makeChallengeToken("iris", ChallengeTypeStaffReset, tokendef.ChannelTypeEmailOTP, "alice@example.com"),
+			"valid-user-wxmp-token": makeChallengeToken("iris", ChallengeTypeUserReset, tokendef.ChannelTypeWechatMP, "13800138000"),
+			"alice-totp-token":      makeChallengeToken("iris", ChallengeTypeStaffReset, tokendef.ChannelTypeTOTP, "user-1"),
+			"alice-webauthn-token":  makeChallengeToken("iris", ChallengeTypeStaffReset, tokendef.ChannelTypeWebAuthn, "user-1"),
+			"bob-email-token":       makeChallengeToken("iris", ChallengeTypeStaffReset, tokendef.ChannelTypeEmailOTP, "bob@example.com"),
+			"wrong-type-token":      makeChallengeToken("iris", "staff:verify", tokendef.ChannelTypeEmailOTP, "alice@example.com"),
+			"legacy-reset-token":    makeChallengeToken("iris", "reset_password", tokendef.ChannelTypeEmailOTP, "alice@example.com"),
+			"wrong-channel-token":   makeChallengeToken("iris", ChallengeTypeStaffReset, tokendef.ChannelTypeWechatMP, "13800138000"),
+			"user-email-token":      makeChallengeToken("iris", ChallengeTypeUserReset, tokendef.ChannelTypeEmailOTP, "bob@example.com"),
+			"wrong-audience-token":  makeChallengeToken("hermes", ChallengeTypeStaffReset, tokendef.ChannelTypeEmailOTP, "alice@example.com"),
+			"disabled-user-token":   makeChallengeToken("iris", ChallengeTypeStaffReset, tokendef.ChannelTypeEmailOTP, "disabled@example.com"),
 		},
 	}
 
@@ -541,6 +561,16 @@ func TestOPAQUEPasswordResetUnauthenticatedAndAuthenticatedFlows(t *testing.T) {
 		t.Fatalf("authenticated own WebAuthn begin status = %d, want 200, body=%s", ownWebAuthnRec.Code, ownWebAuthnRec.Body.String())
 	}
 
+	// 3c. Unauthenticated user:reset with mobile wxmp challenge token succeeds
+	userMobileRec := doJSON(t, router, http.MethodPost, "/api/password", map[string]string{
+		client.ChallengeTokenHeader: "valid-user-wxmp-token",
+	}, map[string]any{
+		"registration_request": regReqB64,
+	})
+	if userMobileRec.Code != http.StatusOK {
+		t.Fatalf("user:reset mobile wxmp begin status = %d, want 200, body=%s", userMobileRec.Code, userMobileRec.Body.String())
+	}
+
 	// 4. Reject wrong type, wrong channel, wrong audience, disabled user, and missing header
 	for _, tc := range []struct {
 		name   string
@@ -549,7 +579,9 @@ func TestOPAQUEPasswordResetUnauthenticatedAndAuthenticatedFlows(t *testing.T) {
 	}{
 		{"missing challenge header", "", http.StatusBadRequest},
 		{"wrong challenge type", "wrong-type-token", http.StatusUnprocessableEntity},
-		{"wrong challenge channel", "wrong-channel-token", http.StatusUnprocessableEntity},
+		{"legacy reset_password rejected", "legacy-reset-token", http.StatusUnprocessableEntity},
+		{"wrong challenge channel for staff:reset", "wrong-channel-token", http.StatusUnprocessableEntity},
+		{"wrong challenge channel for user:reset", "user-email-token", http.StatusUnprocessableEntity},
 		{"wrong audience", "wrong-audience-token", http.StatusUnprocessableEntity},
 		{"disabled user", "disabled-user-token", http.StatusForbidden},
 	} {
@@ -625,7 +657,7 @@ func TestUpdateEmailAndPhoneRequireVerifiedChallengeToken(t *testing.T) {
 		tokens: map[string]tokendef.Token{
 			"valid-email":         makeChallengeToken("iris", ChallengeTypeMFAVerify, tokendef.ChannelTypeEmailOTP, "new@example.com"),
 			"taken-email":         makeChallengeToken("iris", ChallengeTypeMFAVerify, tokendef.ChannelTypeEmailOTP, "taken@example.com"),
-			"email-wrong-type":    makeChallengeToken("iris", ChallengeTypeResetPassword, tokendef.ChannelTypeEmailOTP, "new@example.com"),
+			"email-wrong-type":    makeChallengeToken("iris", ChallengeTypeStaffReset, tokendef.ChannelTypeEmailOTP, "new@example.com"),
 			"email-wrong-channel": makeChallengeToken("iris", ChallengeTypeMFAVerify, tokendef.ChannelTypeTOTP, "new@example.com"),
 			"email-wrong-aud":     makeChallengeToken("hermes", ChallengeTypeMFAVerify, tokendef.ChannelTypeEmailOTP, "new@example.com"),
 			"email-bad-subject":   makeChallengeToken("iris", ChallengeTypeMFAVerify, tokendef.ChannelTypeEmailOTP, "13800138000"),
@@ -634,7 +666,7 @@ func TestUpdateEmailAndPhoneRequireVerifiedChallengeToken(t *testing.T) {
 			"valid-ttmp-phone":    makeChallengeToken("iris", ChallengeTypeMFAVerify, tokendef.ChannelTypeTTMP, "13800138002"),
 			"valid-e164-phone":    makeChallengeToken("iris", ChallengeTypeMFAVerify, tokendef.ChannelTypeSmsOTP, "+8613800138001"),
 			"taken-phone":         makeChallengeToken("iris", ChallengeTypeMFAVerify, tokendef.ChannelTypeWechatMP, "13900139000"),
-			"phone-wrong-type":    makeChallengeToken("iris", ChallengeTypeResetPassword, tokendef.ChannelTypeSmsOTP, "13800138000"),
+			"phone-wrong-type":    makeChallengeToken("iris", ChallengeTypeUserReset, tokendef.ChannelTypeSmsOTP, "13800138000"),
 			"phone-wrong-channel": makeChallengeToken("iris", ChallengeTypeMFAVerify, tokendef.ChannelTypeEmailOTP, "13800138000"),
 			"phone-totp-channel":  makeChallengeToken("iris", ChallengeTypeMFAVerify, tokendef.ChannelTypeTOTP, "user-1"),
 			"phone-wrong-aud":     makeChallengeToken("ambrosia", ChallengeTypeMFAVerify, tokendef.ChannelTypeWechatMP, "13800138000"),

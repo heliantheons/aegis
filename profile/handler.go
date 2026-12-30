@@ -28,8 +28,9 @@ import (
 )
 
 const (
-	ChallengeTypeResetPassword = "reset_password"
-	ChallengeTypeMFAVerify     = "mfa:verify"
+	ChallengeTypeStaffReset = "staff:reset"
+	ChallengeTypeUserReset  = "user:reset"
+	ChallengeTypeMFAVerify  = "mfa:verify"
 )
 
 // TokenVerifier 验证 challenge_token（含 Redis 一次性 jti 消费）与可选的用户访问令牌。
@@ -570,14 +571,7 @@ func (h *Handler) BeginPasswordReset(c *gin.Context) {
 		return
 	}
 
-	ct, err := h.verifyChallenge(
-		ctx,
-		challengeToken,
-		ChallengeTypeResetPassword,
-		tokendef.ChannelTypeEmailOTP,
-		tokendef.ChannelTypeTOTP,
-		tokendef.ChannelTypeWebAuthn,
-	)
+	ct, err := h.verifyPasswordResetChallenge(ctx, challengeToken)
 	if err != nil {
 		h.writeError(c, err)
 		return
@@ -653,6 +647,41 @@ func (h *Handler) invalidateUserCache(ctx context.Context, openid string) {
 	}
 }
 
+func (h *Handler) verifyPasswordResetChallenge(ctx context.Context, challengeToken string) (*tokendef.ChallengeToken, error) {
+	if h.tokenVerifier == nil {
+		return nil, errors.NewInvalidRequest("challenge token verifier is not configured")
+	}
+	verifiedToken, err := h.tokenVerifier.Verify(ctx, challengeToken)
+	if err != nil {
+		return nil, errors.NewChallengeExpired("invalid or expired challenge token")
+	}
+	ct, ok := verifiedToken.(*tokendef.ChallengeToken)
+	if !ok {
+		return nil, errors.NewChallengeExpired("invalid challenge token type")
+	}
+	if ct.Audience() != h.audience || ct.Subject() == "" {
+		return nil, errors.NewChallengeExpired("challenge token is not valid for password reset")
+	}
+	switch ct.GetType() {
+	case ChallengeTypeStaffReset:
+		if !slices.Contains([]tokendef.ChannelType{
+			tokendef.ChannelTypeEmailOTP,
+			tokendef.ChannelTypeTOTP,
+			tokendef.ChannelTypeWebAuthn,
+		}, ct.Channel()) {
+			return nil, errors.NewChallengeExpired("challenge token channel is not valid for " + ChallengeTypeStaffReset)
+		}
+		return ct, nil
+	case ChallengeTypeUserReset:
+		if !ct.Channel().IsMobile() && !ct.Channel().IsMFA() {
+			return nil, errors.NewChallengeExpired("challenge token channel is not valid for " + ChallengeTypeUserReset)
+		}
+		return ct, nil
+	default:
+		return nil, errors.NewChallengeExpired("challenge token is not valid for password reset")
+	}
+}
+
 func (h *Handler) verifyChallenge(
 	ctx context.Context,
 	challengeToken, expectedType string,
@@ -707,20 +736,35 @@ func (h *Handler) resolvePasswordResetUser(ctx context.Context, expectedOpenID s
 		}
 		return h.hermes.GetUserByOpenID(ctx, subject)
 	case ct.Channel().IsEmail():
-		if expectedOpenID != "" {
-			user, err := h.hermes.GetUserByOpenID(ctx, expectedOpenID)
-			if err != nil {
-				return nil, err
-			}
+		return h.resolvePasswordResetByContact(ctx, expectedOpenID, subject, true)
+	case ct.Channel().IsMobile():
+		return h.resolvePasswordResetByContact(ctx, expectedOpenID, subject, false)
+	default:
+		return nil, errors.NewChallengeExpired("challenge token channel is not valid for " + ct.GetType())
+	}
+}
+
+func (h *Handler) resolvePasswordResetByContact(ctx context.Context, expectedOpenID, subject string, isEmail bool) (*models.UserWithDecrypted, error) {
+	if expectedOpenID != "" {
+		user, err := h.hermes.GetUserByOpenID(ctx, expectedOpenID)
+		if err != nil {
+			return nil, err
+		}
+		if isEmail {
 			if user.Email == nil || !strings.EqualFold(*user.Email, subject) {
 				return nil, errors.NewAccessDenied("challenge token does not match current user")
 			}
 			return user, nil
 		}
-		return h.hermes.GetUserByEmail(ctx, subject)
-	default:
-		return nil, errors.NewChallengeExpired("challenge token channel is not valid for " + ChallengeTypeResetPassword)
+		if user.Phone == "" || user.Phone != subject {
+			return nil, errors.NewAccessDenied("challenge token does not match current user")
+		}
+		return user, nil
 	}
+	if isEmail {
+		return h.hermes.GetUserByEmail(ctx, subject)
+	}
+	return h.hermes.GetUserByPhone(ctx, subject)
 }
 
 func normalizeVerifiedEmail(raw string) (string, bool) {

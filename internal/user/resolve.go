@@ -90,23 +90,38 @@ func (s *Service) resolveByIdentityTag(ctx context.Context, idpType, principal s
 	return u, identity, nil
 }
 
+// ParseEmail 校验并返回规范化（去首尾空白、保留大小写）的纯邮箱地址。
+func ParseEmail(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	addr, err := mail.ParseAddress(trimmed)
+	if err != nil || addr.Address != trimmed {
+		return "", false
+	}
+	return addr.Address, true
+}
+
+// IsValidPhone 校验是否为合法手机号（可选前缀 +，7~15 位纯数字）。
+func IsValidPhone(raw string) bool {
+	digits := strings.TrimPrefix(strings.TrimSpace(raw), "+")
+	if len(digits) < 7 || len(digits) > 15 {
+		return false
+	}
+	for _, c := range digits {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func isEmailPrincipal(s string) bool {
-	addr, err := mail.ParseAddress(s)
-	return err == nil && addr.Address == s
+	_, ok := ParseEmail(s)
+	return ok
 }
 
 func isPhonePrincipal(s string) bool {
 	if len(s) < 10 || len(s) > 15 {
 		return false
 	}
-	for i, c := range s {
-		if c >= '0' && c <= '9' {
-			continue
-		}
-		if c == '+' && i == 0 {
-			continue
-		}
-		return false
-	}
-	return true
+	return IsValidPhone(s)
 }

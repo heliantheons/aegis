@@ -87,7 +87,7 @@ type Challenge struct {
 	ID           string            `json:"id"`
 	ClientID     string            `json:"client_id"`          // 发起验证的应用 ID
 	Audience     string            `json:"audience"`           // 目标服务 ID
-	Type         string            `json:"type,omitempty"`     // 业务场景（如 staff:verify / user:verify / reset_password / mfa:verify）
+	Type         string            `json:"type,omitempty"`     // 业务场景（如 staff:verify / user:verify / staff:reset / user:reset / mfa:verify）
 	ChannelType  ChannelType       `json:"channel_type"`       // 验证方式（email-code / totp / sms-code / webauthn / captcha / wxmp ...）
 	Channel      string            `json:"channel,omitempty"`  // 验证目标（邮箱 / 手机号 / user_id / wx_code ...）
 	Required     ChallengeRequired `json:"required,omitempty"` // 前置条件（如 captcha）

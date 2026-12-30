@@ -32,7 +32,7 @@ Challenge 请求由三个维度描述。
 
 ### 2.1 Type（业务场景）
 
-**由业务 Service 定义**，描述"为什么要做这个验证"。例如 `staff:verify` / `user:verify`（delegate 登录）、`reset_password`（密码重置）、`mfa:verify`（个人中心通用安全校验）等，可按需扩展。
+**由业务 Service 定义**，描述"为什么要做这个验证"。例如 `staff:verify` / `user:verify`（delegate 登录）、`staff:reset` / `user:reset`（按身份区分验证方式的密码重置）、`mfa:verify`（个人中心通用安全校验）等，可按需扩展。
 
 Type 的作用：
 
@@ -291,7 +291,7 @@ Handler 编排 6 个阶段，每个阶段调用 Service 的一个原子方法：
 4. **StrikeRequirement** — 调用 ACManager.Strike 记录验证尝试，根据 per-channelType 的 Policy 配置决策。两种结果：
    - **ACCaptcha** → BuildCaptchaRequired 构建前置条件 → Save 保存 → 返回 challenge_id + required，不触发副作用
    - **ACAllowed** → 继续下一步
-5. **Initiate** — 调用 ChallengeVerifier.Initiate 执行副作用（发邮件等）。如果 Provider 内部限流返回 retryAfter > 0，返回 HTTP 429 + `{ "retry_after": N, "challenge_id": "..." }`。
+5. **Channel Whitelist、ProbeCreateRate & Initiate** — 先校验 `channel_type` 处于 Hermes `ServiceChallengeSetting.channel_types` 枚举白名单内（不在直接 400），再由 `challenge.Service.ProbeCreateRate` 执行 IP + Channel 维度频率限流并写入 `RetryAfter`（命中限流直接返回 HTTP 429，不查库）。随后对约定要求账号已存在的外联发码场景（`staff:verify` / `staff:reset` / `user:verify` / `user:reset`）直查 Hermes 确认账号存在、激活且具备对应 IDP 身份；不满足时直接落库 Dummy Challenge 并返回 200（跳过 `Initiate` 与 `PublishChallengeInitiated`，不生成 OTP 也不发信）；满足时正常执行 `Initiate`（发 OTP）→ `Save` → `PublishChallengeInitiated`。
 6. **Save** — 持久化 Challenge 到 Redis。
 
 ---
@@ -308,9 +308,9 @@ Handler 根据 Challenge 内部状态（IsUnmet）自动分支：
 3. **主验证分支（IsUnmet = false）**：
    - VerifyProof 验证主 proof
    - **验证成功** → Delete 清理 + issueChallengeToken 签发 → 返回 verified=true + challenge_token
-   - **验证失败** → StrikeAndDecide 记录尝试并决策：
-     - ACCaptcha → BuildCaptchaRequired 追加前置条件 → Save → 返回 required
-     - ACAllowed → 返回 verification failed 错误
+   - **验证失败** → RecordFailure 记录尝试并决策：
+     - RateLimited → 返回 HTTP 429 + `{ "retry_after": N }`
+     - 未达锁定阈值 → 统一返回 HTTP 401（`invalid_credentials`），占位 Challenge 与验证码错误对外不可区分
 
 ---
 

@@ -43,7 +43,7 @@
 |------|------|------|------|
 | `client_id` | string | **必填** | 发起验证的应用 ID。需为已注册的合法应用。 |
 | `audience` | string | **必填** | 目标服务 ID。需为合法服务。 |
-| `type` | string | **必填** | 业务场景（如 `staff:verify` / `user:verify` / `reset_password` / `mfa:verify`）。用于安全隔离、限流策略和消息模板选择。 |
+| `type` | string | **必填** | 业务场景（如 `staff:verify` / `user:verify` / `staff:reset` / `user:reset` / `mfa:verify`）。用于安全隔离、渠道白名单、限流策略和消息模板选择。 |
 | `channel_type` | string | **必填** | 验证方式（系统固定枚举）。可选值见下表。 |
 | `channel` | string | 条件必填 | 验证目标。外联/交换类必填（邮箱 / 手机号 / 小程序 `phone_code`）；已登录态发起 `totp` / `webauthn` 时可省略，由服务端从 `Authorization: Bearer <UAT>` 解析当前用户 `openid`。 |
 
@@ -68,7 +68,8 @@
 | type | 含义 | 用途 |
 |------|------|------|
 | `{idp}:verify` | Delegate 登录 | 如 `staff:verify`、`user:verify`，与 IDP 前缀绑定，专用于 delegate 登录 |
-| `reset_password` | 重置/设置密码 | 密码设置与重置前的身份确认（`chn ∈ {email-code, totp, webauthn}`，通过 `X-Challenge-Token` 提交至 `POST /api/password`） |
+| `staff:reset` | 平台人员重置/设置密码 | 密码设置与重置前的身份确认（`chn ∈ {email-code, totp, webauthn}`，通过 `X-Challenge-Token` 提交至 `POST /api/password`） |
+| `user:reset` | C 端用户重置/设置密码 | 密码设置与重置前的身份确认（`chn ∈ {sms-code, wxmp, ttmp, almp, totp, webauthn}`，通过 `X-Challenge-Token` 提交至 `POST /api/password`） |
 | `mfa:verify` | 个人中心通用安全验证 | 已登录态联系方式绑定与敏感操作共用：<br/>• `PUT /api/email` 要求 `UAT` + `typ=mfa:verify` + `chn ∈ ChannelsEmail`<br/>• `PUT /api/phone` 要求 `UAT` + `typ=mfa:verify` + `chn ∈ ChannelsMobile` |
 | 业务自定义 | ... | 按需扩展 |
 
@@ -86,10 +87,11 @@
 服务端在创建 Challenge 前执行以下校验（由轻到重）：
 
 1. `channel_type` 对应的 Provider 必须已注册（纯内存 map 查找）
-2. 验证类 → `type` 必须非空（纯字段校验）
-3. `client_id` 对应的应用必须存在（本地缓存）
-4. `audience` 对应的服务必须存在（本地缓存）
-5. 验证类 → 服务必须配置了该 challenge type（远程查询）
+2. `type` 必须非空，且目标 `channel` 格式合法
+3. `type = "mfa:verify"` 或 `channel_type = "totp"` 时，必须携带合法的 `Authorization: Bearer <UAT>`（未登录返回 `401`）
+4. `client_id` 对应的应用必须存在（本地缓存，不存在返回 `400`）
+5. `audience` 对应的服务必须配置了该 `type`，且 `channel_type` 处于 `setting.channel_types` 枚举白名单内
+6. Exchange 路径换出手机号后，若场景为 `user:verify` / `user:reset` 等要求账号已存在的类型，必须校验目标账号存在、激活且具备对应 IDP 身份（不满足返回 `401`，不签发 `ChallengeToken`）
 
 校验失败返回 HTTP 400。
 
@@ -256,10 +258,10 @@ Response（验证成功，handler 签发 ChallengeToken）：
 Response（验证失败）：
 
 ```
-HTTP/1.1 400 Bad Request
+HTTP/1.1 401 Unauthorized
 ```
 
-仅返回 HTTP 400 状态码，无响应体。
+仅返回 HTTP 401 状态码，无响应体（账号不存在的占位 Challenge 与验证码错误返回完全一致的 401，防止账号枚举）。
 
 Response（验证失败次数达到阈值，重新触发前置条件）：
 
@@ -289,8 +291,9 @@ Response（验证失败次数达到阈值，重新触发前置条件）：
 
 | HTTP 状态码 | 说明 |
 |-------------|------|
-| 400 | challenge 过期 / proof 格式错误 / 前置条件验证失败 / 验证失败 |
-| 404 | challenge_id 不存在 |
+| 400 | proof 格式错误 / 前置条件验证失败 / 请求参数无效 |
+| 401 | 验证失败（账号不存在或验证码/凭证不正确，统一返回以防枚举） |
+| 422 | challenge 不存在或已过期 |
 | 429 | 被限流（附 `retry_after`，可选 `challenge_id`） |
 | 500 | ChallengeToken 签发失败 / initiate 失败 |
 
@@ -304,7 +307,7 @@ Response（验证失败次数达到阈值，重新触发前置条件）：
 
 - **Delegate 登录**：作为 `POST /api/login` 的 `proof` 字段（要求 `typ` 以 `{idp}:` 为前缀且 `chn` 匹配对应 factor）
 - **MFA 加固**：作为 MFA 流程中的验证凭证（Guard 按 `chn` 与可选 `typ` 校验）
-- **密码设置/重置**：通过 `X-Challenge-Token` 请求头提交至 `POST /api/password`（`typ = "reset_password"`，`chn ∈ {email-code, totp, webauthn}`）
+- **密码设置/重置**：通过 `X-Challenge-Token` 请求头提交至 `POST /api/password`（`typ = "staff:reset"` 允许 `email-code / totp / webauthn`；`typ = "user:reset"` 允许 `sms-code / wxmp / ttmp / almp / totp / webauthn`）
 - **绑定/更换联系方式**：搭配 Iris Bearer Token，通过 `X-Challenge-Token` 请求头提交至 `PUT /api/email`（`typ = "mfa:verify"`，`chn = "email-code"`，同步置 `email_verified = true`）或 `PUT /api/phone`（`typ = "mfa:verify"`，`chn ∈ {sms-code, wxmp, ttmp, almp}`），服务端原子消费 token 并将经过校验的 `sub` 写入当前用户（`PATCH /api/profile` 仅接受 `nickname`/`picture` 等非敏感资料；解绑手机号走 `DELETE /api/phone`）
 
 ### Token Claims
@@ -313,7 +316,7 @@ Response（验证失败次数达到阈值，重新触发前置条件）：
 |-------|-----|------|------|
 | Subject | `sub` | string | 规范化后的验证结果（邮箱 / 手机号 / 用户 `openid`） |
 | Channel Type | `chn` | ChannelType | 产生该凭证的固定验证手段（`email-code` / `sms-code` / `wxmp` / `ttmp` / `almp` / `totp` / `webauthn`） |
-| Scene Type | `typ` | string | 验证场景（`staff:verify` / `user:verify` / `reset_password` / `mfa:verify`） |
+| Scene Type | `typ` | string | 验证场景（`staff:verify` / `user:verify` / `staff:reset` / `user:reset` / `mfa:verify`） |
 | Client ID | `cli` | string | 发起验证的应用 ID |
 | Audience | `aud` | string | 目标服务 ID |
 | Issuer | `iss` | string | 签发者 |
@@ -375,7 +378,7 @@ POST /auth/login
 ```
 POST /api/challenge
 Authorization: Bearer <iris_uat>
-{ "client_id": "piris", "audience": "iris", "type": "reset_password", "channel_type": "totp" }
+{ "client_id": "piris", "audience": "iris", "type": "staff:reset", "channel_type": "totp" }
 → { "challenge_id": "yyy", "retry_after": 60 }
 
 POST /api/challenge/yyy

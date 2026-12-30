@@ -52,7 +52,7 @@ func TestIDPProviderFailureClassificationAndStrikes(t *testing.T) {
 			counter := &loginACStub{}
 			svc := &Service{ac: counter}
 			flow := passwordFlow()
-			_, err := svc.Authenticate(t.Context(), flow, "proof", "alice@example.com", "password")
+			err := svc.Authenticate(t.Context(), flow, "proof", "alice@example.com", "password")
 			if provider.lastFlowID != flow.ID || provider.lastPrincipal != "alice@example.com" {
 				t.Fatalf("Login args = (%q, %q)", provider.lastFlowID, provider.lastPrincipal)
 			}

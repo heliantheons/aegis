@@ -90,7 +90,7 @@ func initializeAegis(hermesClient *hermes.Client, cacheManager *cache.Manager) (
 	mfaSvc := internalmfa.NewService(hermesClient, cacheManager, webauthnSvc)
 	userService := user.NewService(cacheManager, hermesClient)
 
-	registry := initRegistry(userService, cacheManager, emailSender, mfaSvc.TOTP(), webauthnSvc, captchaVerifier, opaqueSvc, ac, tokenSvc)
+	registry := initRegistry(userService, cacheManager, emailSender, mfaSvc.TOTP(), webauthnSvc, captchaVerifier, opaqueSvc, tokenSvc)
 
 	provisionSvc := provision.NewService(cacheManager)
 	authenticateSvc := authenticate.NewService(cacheManager, ac)
@@ -213,7 +213,7 @@ func initProviders(cacheManager *cache.Manager, hermesClient *hermes.Client) (*w
 }
 
 // initRegistry 初始化全局 Registry（注册胶水层 Authenticator）
-func initRegistry(userSvc *user.Service, cacheManager *cache.Manager, emailSender factor.EmailSender, totpVerifier factor.TOTPVerifier, webauthnSvc *webauthn.Service, captchaVerifier captcha.Verifier, opaqueSvc *opaque.Service, ac *aegisac.Manager, tokenVerifier authenticate.ChallengeTokenVerifier) *authenticator.Registry {
+func initRegistry(userSvc *user.Service, cacheManager *cache.Manager, emailSender factor.EmailSender, totpVerifier factor.TOTPVerifier, webauthnSvc *webauthn.Service, captchaVerifier captcha.Verifier, opaqueSvc *opaque.Service, tokenVerifier authenticate.ChallengeTokenVerifier) *authenticator.Registry {
 	registry := authenticator.NewRegistry()
 
 	// ==================== IDP Authenticators ====================
@@ -239,11 +239,11 @@ func initRegistry(userSvc *user.Service, cacheManager *cache.Manager, emailSende
 
 	// ==================== Factor Authenticators ====================
 
-	registry.Register(authenticate.NewFactorAuthenticator(factor.NewEmailOTPProvider(emailSender, cacheManager), ac, tokenVerifier))
+	registry.Register(authenticate.NewFactorAuthenticator(factor.NewEmailOTPProvider(emailSender, cacheManager), tokenVerifier))
 
-	registry.Register(authenticate.NewFactorAuthenticator(factor.NewTOTPFactor(totpVerifier), ac, tokenVerifier))
+	registry.Register(authenticate.NewFactorAuthenticator(factor.NewTOTPFactor(totpVerifier), tokenVerifier))
 
-	registry.Register(authenticate.NewFactorAuthenticator(factor.NewWebAuthnProvider(webauthnSvc, userSvc), ac, tokenVerifier))
+	registry.Register(authenticate.NewFactorAuthenticator(factor.NewWebAuthnProvider(webauthnSvc, userSvc), tokenVerifier))
 
 	logger.Infof("[Auth] Registry 初始化完成: %v", registry.Summary())
 	return registry

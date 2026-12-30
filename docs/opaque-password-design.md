@@ -30,7 +30,7 @@ Go 服务端通过独立模块 `common/crypto/password` 调用 OPAQUE，使用 `
 
 已登录（Iris `/u/s`）与未登录（`/reset-password`）统一走 `POST /api/password` + `POST /api/password/:uid`：
 
-1. 先通过 `POST /api/challenge` → `POST /api/challenge/:cid`（`type = "reset_password"`）完成邮箱验证码或 TOTP 校验，签发一次性 `ChallengeToken`（Redis JTI 原子消费）。
+1. 先通过 `POST /api/challenge` → `POST /api/challenge/:cid`（`type = "staff:reset"` 或 `"user:reset"`）完成对应身份允许的验证方式校验，签发一次性 `ChallengeToken`（Redis JTI 原子消费）。
 2. `POST /api/password`：
    - Header：`X-Challenge-Token`（必填）；已登录态附带 `Authorization: Bearer <UAT>`（服务端额外校验 `ChallengeToken.sub` 必须归属当前用户）。
    - Body：`{ "registration_request": "<base64url>" }`

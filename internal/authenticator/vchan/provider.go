@@ -18,10 +18,10 @@ type Provider interface {
 	// Initiate 启动验证渠道，所有上下文数据从 challenge 引用获取
 	Initiate(ctx context.Context, challenge *types.Challenge) error
 
-	// Verify 验证凭证
+	// Verify 验证凭证；校验未通过时返回 authenticator.ErrVerificationFailed
 	// proof: 验证证明
 	// params: 额外参数（如 remoteIP）
-	Verify(ctx context.Context, proof string, params ...any) (bool, error)
+	Verify(ctx context.Context, proof string, params ...any) error
 
 	// Prepare 准备前端所需的公开配置
 	Prepare() *types.ConnectionConfig

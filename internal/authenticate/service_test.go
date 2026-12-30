@@ -23,7 +23,6 @@ import (
 type authenticationStub struct {
 	connType types.ConnectionType
 	name     string
-	success  bool
 	err      error
 }
 
@@ -50,8 +49,8 @@ func (s *authenticationStub) Prepare() *types.ConnectionConfig {
 	}
 }
 
-func (s *authenticationStub) Authenticate(context.Context, *types.AuthFlow, ...any) (bool, error) {
-	return s.success, s.err
+func (s *authenticationStub) Authenticate(context.Context, *types.AuthFlow, ...any) error {
+	return s.err
 }
 
 type loginACStub struct {
@@ -139,28 +138,26 @@ func passwordFlow() *types.AuthFlow {
 func TestAuthenticationFailuresAreCountedButSystemErrorsAreNot(t *testing.T) {
 	for _, tt := range []struct {
 		name    string
-		success bool
 		err     error
 		strikes int
 		resets  int
 	}{
-		{"success", true, nil, 0, 1},
-		{"false without error", false, nil, 1, 0},
-		{"invalid credentials", false, autherrors.NewInvalidCredentials("bad proof"), 1, 0},
-		{"invalid token", false, autherrors.NewInvalidToken("bad proof"), 1, 0},
-		{"system unavailable", false, errs.Unavailable(errors.New("private outage")), 0, 0},
-		{"deadline", false, context.DeadlineExceeded, 0, 0},
-		{"malformed input", false, autherrors.NewInvalidRequest("bad input"), 0, 0},
+		{"success", nil, 0, 1},
+		{"invalid credentials", autherrors.NewInvalidCredentials("bad proof"), 1, 0},
+		{"invalid token", autherrors.NewInvalidToken("bad proof"), 1, 0},
+		{"system unavailable", errs.Unavailable(errors.New("private outage")), 0, 0},
+		{"deadline", context.DeadlineExceeded, 0, 0},
+		{"malformed input", autherrors.NewInvalidRequest("bad input"), 0, 0},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			registry := authenticator.NewRegistry()
-			registry.Register(&authenticationStub{success: tt.success, err: tt.err})
+			registry.Register(&authenticationStub{err: tt.err})
 			ac := &loginACStub{}
 			svc := &Service{ac: ac}
-			success, err := svc.Authenticate(t.Context(), passwordFlow(), "proof", "Alice@example.com", "password")
-			if success != tt.success || !errors.Is(err, tt.err) || ac.strikeCalls != tt.strikes || ac.resetCalls != tt.resets {
-				t.Fatalf("Authenticate() = %v, %v; strikes=%d resets=%d, want %v, %v; strikes=%d resets=%d",
-					success, err, ac.strikeCalls, ac.resetCalls, tt.success, tt.err, tt.strikes, tt.resets)
+			err := svc.Authenticate(t.Context(), passwordFlow(), "proof", "Alice@example.com", "password")
+			if !errors.Is(err, tt.err) || ac.strikeCalls != tt.strikes || ac.resetCalls != tt.resets {
+				t.Fatalf("Authenticate() = %v; strikes=%d resets=%d, want %v; strikes=%d resets=%d",
+					err, ac.strikeCalls, ac.resetCalls, tt.err, tt.strikes, tt.resets)
 			}
 		})
 	}
@@ -181,7 +178,7 @@ func TestFailureThresholdsTriggerCaptchaAndRateLimit(t *testing.T) {
 		ac := &loginACStub{strikeDecision: aegisac.Decision{Action: aegisac.Captcha}}
 		svc := &Service{ac: ac}
 
-		_, err := svc.Authenticate(t.Context(), flow, "proof", "alice@example.com")
+		err := svc.Authenticate(t.Context(), flow, "proof", "alice@example.com")
 		if !errors.Is(err, aegisac.ErrCaptchaRequired) {
 			t.Fatalf("Authenticate() err = %v, want ErrCaptchaRequired", err)
 		}
@@ -201,7 +198,7 @@ func TestFailureThresholdsTriggerCaptchaAndRateLimit(t *testing.T) {
 		}
 		svc := &Service{ac: ac}
 
-		_, err := svc.Authenticate(t.Context(), passwordFlow(), "proof", "alice@example.com")
+		err := svc.Authenticate(t.Context(), passwordFlow(), "proof", "alice@example.com")
 		if ac.strikeCalls != 1 || !autherrors.Is(err, autherrors.CodeRateLimited) {
 			t.Fatalf("Authenticate() error=%v, strikes=%d, want 429 after one strike", err, ac.strikeCalls)
 		}
@@ -209,29 +206,29 @@ func TestFailureThresholdsTriggerCaptchaAndRateLimit(t *testing.T) {
 
 	t.Run("locked account rejected during pre-check before authenticator runs", func(t *testing.T) {
 		registry := authenticator.NewRegistry()
-		registry.Register(&authenticationStub{success: true})
+		registry.Register(&authenticationStub{})
 		ac := &loginACStub{
 			probeDecision: aegisac.Decision{Action: aegisac.RateLimited, RetryAfter: 45},
 		}
 		svc := &Service{ac: ac}
 
-		passed, err := svc.Authenticate(t.Context(), passwordFlow(), "proof", "alice@example.com")
-		if passed || !autherrors.Is(err, autherrors.CodeRateLimited) || ac.resetCalls != 0 {
-			t.Fatalf("Authenticate() = %v, %v (resets=%d); want locked 429", passed, err, ac.resetCalls)
+		err := svc.Authenticate(t.Context(), passwordFlow(), "proof", "alice@example.com")
+		if !autherrors.Is(err, autherrors.CodeRateLimited) || ac.resetCalls != 0 {
+			t.Fatalf("Authenticate() = %v (resets=%d); want locked 429", err, ac.resetCalls)
 		}
 	})
 
 	t.Run("vchan authentication skips login access control", func(t *testing.T) {
 		registry := authenticator.NewRegistry()
-		registry.Register(&authenticationStub{name: types.ConnCaptcha, connType: types.ConnTypeVChan, success: true})
+		registry.Register(&authenticationStub{name: types.ConnCaptcha, connType: types.ConnTypeVChan})
 		flow := passwordFlow()
 		flow.SetConnection(types.ConnCaptcha)
 		ac := &loginACStub{probeErr: errors.New("must not be called")}
 		svc := &Service{ac: ac}
 
-		passed, err := svc.Authenticate(t.Context(), flow, "turnstile-token")
-		if !passed || err != nil || ac.probeCalls != 0 || ac.resetCalls != 0 {
-			t.Fatalf("captcha Authenticate() = %v, %v (probes=%d resets=%d)", passed, err, ac.probeCalls, ac.resetCalls)
+		err := svc.Authenticate(t.Context(), flow, "turnstile-token")
+		if err != nil || ac.probeCalls != 0 || ac.resetCalls != 0 {
+			t.Fatalf("captcha Authenticate() = %v (probes=%d resets=%d)", err, ac.probeCalls, ac.resetCalls)
 		}
 	})
 }
@@ -348,14 +345,14 @@ func TestInitiateAccessControl(t *testing.T) {
 		if _, err := svc.Initiate(t.Context(), flow, jsontext.Value(`{"principal":"alice@example.com","ke1":"ke1"}`)); !autherrors.Is(err, autherrors.CodeInvalidRequest) || ac.probeInitCalls != 0 || provider.calls != 0 {
 			t.Fatalf("Initiate() with disabled strategy err=%v probeInit=%d provider=%d, want 400 before probe", err, ac.probeInitCalls, provider.calls)
 		}
-		if _, err := svc.Authenticate(t.Context(), flow, "ke3", "alice@example.com", types.StrategyPassword); !autherrors.Is(err, autherrors.CodeInvalidRequest) || ac.probeCalls != 0 || ac.strikeCalls != 0 || provider.loginCalls != 0 {
+		if err := svc.Authenticate(t.Context(), flow, "ke3", "alice@example.com", types.StrategyPassword); !autherrors.Is(err, autherrors.CodeInvalidRequest) || ac.probeCalls != 0 || ac.strikeCalls != 0 || provider.loginCalls != 0 {
 			t.Fatalf("Authenticate() with disabled strategy err=%v probe=%d strikes=%d login=%d, want 400 before probe", err, ac.probeCalls, ac.strikeCalls, provider.loginCalls)
 		}
 
 		// Enabled in ConnectionMap, but request omits strategy: Authenticate must also reject before accessctl/provider.
 		flow.ConnectionMap[types.ConnStaff].Strategy = []string{types.StrategyPassword}
 		flow.SetExtra(types.ExtraKeyStrategy, "")
-		if _, err := svc.Authenticate(t.Context(), flow, "ke3", "alice@example.com", ""); !autherrors.Is(err, autherrors.CodeInvalidRequest) || ac.probeCalls != 0 || ac.strikeCalls != 0 || provider.loginCalls != 0 {
+		if err := svc.Authenticate(t.Context(), flow, "ke3", "alice@example.com", ""); !autherrors.Is(err, autherrors.CodeInvalidRequest) || ac.probeCalls != 0 || ac.strikeCalls != 0 || provider.loginCalls != 0 {
 			t.Fatalf("Authenticate() with missing strategy err=%v probe=%d strikes=%d login=%d, want 400 before probe", err, ac.probeCalls, ac.strikeCalls, provider.loginCalls)
 		}
 	})

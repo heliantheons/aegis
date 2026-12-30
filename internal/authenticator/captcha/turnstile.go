@@ -10,6 +10,7 @@ import (
 
 	"github.com/go-json-experiment/json"
 
+	"github.com/heliantheons/aegis/internal/authenticator"
 	"github.com/heliantheons/common/logger"
 )
 
@@ -40,9 +41,9 @@ func NewTurnstileVerifier(siteKey, secretKey string) *TurnstileVerifier {
 }
 
 // Verify 验证 Turnstile token
-func (v *TurnstileVerifier) Verify(ctx context.Context, proof, remoteIP string) (bool, error) {
+func (v *TurnstileVerifier) Verify(ctx context.Context, proof, remoteIP string) error {
 	if proof == "" {
-		return false, fmt.Errorf("empty token")
+		return fmt.Errorf("%w: empty token", authenticator.ErrVerificationFailed)
 	}
 
 	// 构建请求参数
@@ -56,13 +57,13 @@ func (v *TurnstileVerifier) Verify(ctx context.Context, proof, remoteIP string) 
 	// 发送请求（参数通过 POST body 传递，Turnstile API 不支持 query string）
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, TurnstileVerifyURL, strings.NewReader(data.Encode()))
 	if err != nil {
-		return false, fmt.Errorf("create request: %w", err)
+		return fmt.Errorf("create request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
 	resp, err := v.client.Do(req)
 	if err != nil {
-		return false, fmt.Errorf("send request: %w", err)
+		return fmt.Errorf("send request: %w", err)
 	}
 	defer func() {
 		if closeErr := resp.Body.Close(); closeErr != nil {
@@ -71,20 +72,20 @@ func (v *TurnstileVerifier) Verify(ctx context.Context, proof, remoteIP string) 
 	}()
 
 	if resp.StatusCode != http.StatusOK {
-		return false, fmt.Errorf("unexpected status: %d", resp.StatusCode)
+		return fmt.Errorf("unexpected status: %d", resp.StatusCode)
 	}
 
 	// 解析响应
 	var result TurnstileResponse
 	if err := json.UnmarshalRead(resp.Body, &result); err != nil {
-		return false, fmt.Errorf("decode response: %w", err)
+		return fmt.Errorf("decode response: %w", err)
 	}
 
 	if !result.Success {
-		return false, fmt.Errorf("verification failed: %v", result.ErrorCodes)
+		return fmt.Errorf("%w: %v", authenticator.ErrVerificationFailed, result.ErrorCodes)
 	}
 
-	return true, nil
+	return nil
 }
 
 // GetIdentifier 获取站点密钥
