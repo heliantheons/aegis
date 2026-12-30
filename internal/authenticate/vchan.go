@@ -2,6 +2,7 @@ package authenticate
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	autherrors "github.com/heliantheons/aegis/errors"
@@ -52,13 +53,13 @@ func (a *VChanAuthenticator) Prepare() *types.ConnectionConfig {
 // Authenticate 执行验证渠道认证（Login 流程）
 // params 约定顺序：[0]proof, [1]principal, [2]strategy
 // remoteIP 通过 context 传递
-func (a *VChanAuthenticator) Authenticate(ctx context.Context, flow *types.AuthFlow, params ...any) (bool, error) {
+func (a *VChanAuthenticator) Authenticate(ctx context.Context, flow *types.AuthFlow, params ...any) error {
 	if len(params) < 1 {
-		return false, autherrors.NewInvalidRequest("vchan proof is required")
+		return autherrors.NewInvalidRequest("vchan proof is required")
 	}
 	proof, ok := params[0].(string)
 	if !ok {
-		return false, autherrors.NewInvalidRequest("vchan proof must be a string")
+		return autherrors.NewInvalidRequest("vchan proof must be a string")
 	}
 
 	// 从 params[2] 获取 strategy
@@ -69,19 +70,18 @@ func (a *VChanAuthenticator) Authenticate(ctx context.Context, flow *types.AuthF
 		}
 	}
 
-	success, err := a.provider.Verify(ctx, proof, strategy, helpers.RemoteIPFrom(ctx))
-	if err != nil {
-		return false, fmt.Errorf("vchan verification: %w", err)
-	}
-	if !success {
-		return false, autherrors.NewInvalidRequest("vchan verification failed")
+	if err := a.provider.Verify(ctx, proof, strategy, helpers.RemoteIPFrom(ctx)); err != nil {
+		if errors.Is(err, authenticator.ErrVerificationFailed) {
+			return autherrors.NewInvalidRequest("vchan verification failed")
+		}
+		return fmt.Errorf("vchan verification: %w", err)
 	}
 
 	if connCfg := flow.GetCurrentConnConfig(); connCfg != nil {
 		connCfg.Verified = true
 	}
 
-	return true, nil
+	return nil
 }
 
 // ==================== ChallengeVerifier 实现 ====================
@@ -93,7 +93,7 @@ func (a *VChanAuthenticator) Initiate(ctx context.Context, challenge *types.Chal
 // Verify 验证 Challenge proof（委托 vchan.Provider.Verify）
 // strategy 从 challenge.Data["strategy"] 读取
 // remoteIP 通过 context 传递
-func (a *VChanAuthenticator) Verify(ctx context.Context, challenge *types.Challenge, proof string) (bool, error) {
+func (a *VChanAuthenticator) Verify(ctx context.Context, challenge *types.Challenge, proof string) error {
 	strategy := challenge.GetStringData("strategy")
 	return a.provider.Verify(ctx, proof, strategy, helpers.RemoteIPFrom(ctx))
 }

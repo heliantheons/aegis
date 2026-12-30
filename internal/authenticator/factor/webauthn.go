@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/heliantheons/aegis/internal/authenticator"
 	"github.com/heliantheons/aegis/internal/authenticator/webauthn"
 	"github.com/heliantheons/aegis/internal/types"
 	"github.com/heliantheons/aegis/internal/user"
@@ -60,20 +61,16 @@ func (p *WebAuthnProvider) Initiate(ctx context.Context, challenge *types.Challe
 
 // Verify 验证 WebAuthn 凭证
 // proof: WebAuthn assertion JSON（前端 navigator.credentials.get() 序列化结果）
-func (p *WebAuthnProvider) Verify(ctx context.Context, challenge *types.Challenge, proof string) (bool, error) {
-	if proof == "" {
-		return false, fmt.Errorf("webauthn assertion is required")
-	}
-
-	if challenge == nil || challenge.ID == "" {
-		return false, fmt.Errorf("challenge_id is required")
+func (p *WebAuthnProvider) Verify(ctx context.Context, challenge *types.Challenge, proof string) error {
+	if proof == "" || challenge == nil || challenge.ID == "" {
+		return authenticator.ErrVerificationFailed
 	}
 
 	if _, err := p.webauthnSvc.CompleteAuthentication(ctx, challenge.ID, []byte(proof)); err != nil {
-		return false, fmt.Errorf("webauthn verification failed: %w", err)
+		return fmt.Errorf("%w: %w", authenticator.ErrVerificationFailed, err)
 	}
 
-	return true, nil
+	return nil
 }
 
 // Prepare 准备前端公开配置

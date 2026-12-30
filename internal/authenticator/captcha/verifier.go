@@ -7,10 +7,10 @@ import (
 
 // Verifier 人机验证接口
 type Verifier interface {
-	// Verify 验证凭证
+	// Verify 验证凭证；校验未通过时返回 authenticator.ErrVerificationFailed
 	// proof: 验证凭证（captcha token）
 	// remoteIP: 用户 IP 地址（可选）
-	Verify(ctx context.Context, proof, remoteIP string) (bool, error)
+	Verify(ctx context.Context, proof, remoteIP string) error
 
 	// GetIdentifier 获取标识符（如 site key）
 	GetIdentifier() string

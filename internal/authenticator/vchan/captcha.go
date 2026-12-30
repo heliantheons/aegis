@@ -46,7 +46,7 @@ func (p *CaptchaProvider) Initiate(_ context.Context, _ *types.Challenge) error 
 // Verify 验证 captcha proof
 // params[0]: strategy (string) - 必填
 // params[1]: remoteIP (string) - 可选
-func (p *CaptchaProvider) Verify(ctx context.Context, proof string, params ...any) (bool, error) {
+func (p *CaptchaProvider) Verify(ctx context.Context, proof string, params ...any) error {
 	var strategy, remoteIP string
 	if len(params) >= 1 {
 		if s, ok := params[0].(string); ok {
@@ -61,7 +61,7 @@ func (p *CaptchaProvider) Verify(ctx context.Context, proof string, params ...an
 
 	verifier, err := p.getVerifier(strategy)
 	if err != nil {
-		return false, err
+		return err
 	}
 	return verifier.Verify(ctx, proof, remoteIP)
 }

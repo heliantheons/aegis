@@ -56,26 +56,26 @@ func (a *IDPAuthenticator) Prepare() *types.ConnectionConfig {
 
 // Authenticate 执行 IDP 认证（Login 流程）
 // params: [proof string, ...extraParams]
-func (a *IDPAuthenticator) Authenticate(ctx context.Context, flow *types.AuthFlow, params ...any) (bool, error) {
+func (a *IDPAuthenticator) Authenticate(ctx context.Context, flow *types.AuthFlow, params ...any) error {
 	if len(params) < 1 {
-		return false, autherrors.NewInvalidRequest("proof is required")
+		return autherrors.NewInvalidRequest("proof is required")
 	}
 	proof, ok := params[0].(string)
 	if !ok {
-		return false, autherrors.NewInvalidRequest("proof must be a string")
+		return autherrors.NewInvalidRequest("proof must be a string")
 	}
 
 	connection := a.provider.Type()
 	userInfo, err := a.provider.Login(ctx, flow, proof, params[1:]...)
 	if err != nil {
 		if autherrors.Is(err, autherrors.CodeInvalidCredentials) || autherrors.Is(err, autherrors.CodeInvalidToken) {
-			return false, err
+			return err
 		}
-		return false, fmt.Errorf("idp login: %w", err)
+		return fmt.Errorf("idp login: %w", err)
 	}
 
 	if userInfo == nil {
-		return false, errs.Internal(errors.New("idp login returned nil user info"))
+		return errs.Internal(errors.New("idp login returned nil user info"))
 	}
 
 	domain := string(idp.GetDomain(connection))
@@ -86,7 +86,7 @@ func (a *IDPAuthenticator) Authenticate(ctx context.Context, flow *types.AuthFlo
 		connCfg.Verified = true
 	}
 
-	return true, nil
+	return nil
 }
 
 // Resolve 通过 principal 查找用户信息（委托 Provider.Resolve）

@@ -2,13 +2,13 @@ package factor
 
 import (
 	"context"
-	"fmt"
-	"net/mail"
-	"strings"
 	"time"
 
+	autherrors "github.com/heliantheons/aegis/errors"
+	"github.com/heliantheons/aegis/internal/authenticator"
 	"github.com/heliantheons/aegis/internal/cache"
 	"github.com/heliantheons/aegis/internal/types"
+	"github.com/heliantheons/aegis/internal/user"
 	"github.com/heliantheons/common/helpers"
 	"github.com/heliantheons/common/logger"
 )
@@ -50,34 +50,29 @@ func (*EmailOTPProvider) Type() string {
 }
 
 func (p *EmailOTPProvider) Initiate(ctx context.Context, challenge *types.Challenge) error {
-	trimmed := strings.TrimSpace(challenge.Channel)
-	addr, err := mail.ParseAddress(trimmed)
-	if err != nil || addr.Address != trimmed {
-		return fmt.Errorf("invalid email format: %s", challenge.Channel)
+	email, ok := user.ParseEmail(challenge.Channel)
+	if !ok {
+		return autherrors.NewInvalidRequestf("invalid email format: %s", challenge.Channel)
 	}
-	challenge.Channel = addr.Address
+	challenge.Channel = email
 	return p.sendOTP(ctx, challenge)
 }
 
 // Verify 验证邮件验证码
 // proof: OTP 验证码
-func (p *EmailOTPProvider) Verify(ctx context.Context, challenge *types.Challenge, proof string) (bool, error) {
-	if proof == "" {
-		return false, nil
-	}
-
-	if challenge == nil || challenge.ID == "" {
-		return false, nil
+func (p *EmailOTPProvider) Verify(ctx context.Context, challenge *types.Challenge, proof string) error {
+	if proof == "" || challenge == nil || challenge.ID == "" {
+		return authenticator.ErrVerificationFailed
 	}
 
 	otpKey := types.CacheKeyPrefixEmailOTP + challenge.ID
 	storedCode, err := p.cache.GetOTP(ctx, otpKey)
 	if err != nil {
-		return false, nil
+		return authenticator.ErrVerificationFailed
 	}
 
 	if storedCode != proof {
-		return false, nil
+		return authenticator.ErrVerificationFailed
 	}
 
 	// 验证成功，删除 OTP
@@ -85,7 +80,7 @@ func (p *EmailOTPProvider) Verify(ctx context.Context, challenge *types.Challeng
 		logger.Warnf("[EmailOTP] 删除 OTP 失败: %v", err)
 	}
 
-	return true, nil
+	return nil
 }
 
 // Prepare 准备前端公开配置
@@ -137,7 +132,7 @@ func otpScene(typ string) string {
 	switch typ {
 	case "register":
 		return "otp_register"
-	case "reset_password":
+	case "staff:reset", "user:reset":
 		return "otp_reset_password"
 	case "mfa:verify":
 		return "otp_mfa"

@@ -51,11 +51,12 @@ func (s *Service) GetRequiredIdentities() []string {
 
 // ServiceChallengeSetting 服务 Challenge 配置（从 proto 转换）
 type ServiceChallengeSetting struct {
-	ID        uint       `json:"_id"`
-	ServiceID string     `json:"service_id"`
-	Type      string     `json:"type"`
-	ExpiresIn uint       `json:"expires_in"`
-	Limits    RateLimits `json:"limits"`
-	CreatedAt time.Time  `json:"created_at"`
-	UpdatedAt time.Time  `json:"updated_at"`
+	ID           uint       `json:"_id"`
+	ServiceID    string     `json:"service_id"`
+	Type         string     `json:"type"`
+	ChannelTypes []string   `json:"channel_types"`
+	ExpiresIn    uint       `json:"expires_in"`
+	Limits       RateLimits `json:"limits"`
+	CreatedAt    time.Time  `json:"created_at"`
+	UpdatedAt    time.Time  `json:"updated_at"`
 }

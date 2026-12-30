@@ -134,15 +134,12 @@ func (h *Handler) authenticateFlow(ctx context.Context, flow *types.AuthFlow, re
 		if len(unmetRequirements(flow)) > 0 {
 			return false, nil
 		}
-		passed, err := h.authenticateSvc.Authenticate(ctx, flow, req.Proof, req.Principal, req.Strategy)
+		err := h.authenticateSvc.Authenticate(ctx, flow, req.Proof, req.Principal, req.Strategy)
 		if errors.Is(err, aegisac.ErrCaptchaRequired) {
 			return false, nil
 		}
 		if err != nil {
 			return false, err
-		}
-		if !passed {
-			return false, autherrors.NewInvalidCredentials("authentication failed")
 		}
 	}
 	return cfg.Type == types.ConnTypeIDP && len(unmetRequirements(flow)) == 0, nil

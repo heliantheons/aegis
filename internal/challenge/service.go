@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 
+	"github.com/heliantheons/aegis/config"
 	autherrors "github.com/heliantheons/aegis/errors"
 	aegisac "github.com/heliantheons/aegis/internal/accessctl"
 	"github.com/heliantheons/aegis/internal/authenticator"
@@ -17,6 +19,7 @@ import (
 
 type challengeAccessController interface {
 	ProbeChallenge(ctx context.Context, ch *types.Challenge) (aegisac.Decision, error)
+	ProbeChallengeCreate(ctx context.Context, ch *types.Challenge) (aegisac.Decision, error)
 	RecordChallengeFailure(ctx context.Context, ch *types.Challenge) (aegisac.Decision, error)
 	ResetChallengeFailure(ctx context.Context, ch *types.Challenge)
 }
@@ -43,9 +46,55 @@ func NewService(cache *cache.Manager, registry *authenticator.Registry, ac *aegi
 
 // ==================== atomic operations ====================
 
+// Validate 校验 Challenge 发起请求的配置合法性（client_id 存在、服务已配置 type、channel_type 在白名单内）。
+func (s *Service) Validate(ctx context.Context, req *InitiateRequest) (*models.ServiceChallengeSetting, error) {
+	chType := types.ChannelType(req.ChannelType)
+	if !chType.IsValid() {
+		return nil, autherrors.NewInvalidRequestf("unsupported channel_type %q", req.ChannelType)
+	}
+	req.Type = strings.TrimSpace(req.Type)
+	if req.Type == "" {
+		return nil, autherrors.NewInvalidRequest("type is required")
+	}
+	if _, err := s.cache.GetApplication(ctx, req.ClientID); err != nil {
+		if errs.IsKind(err, errs.KindNotFound) {
+			return nil, autherrors.NewClientNotFoundf("unknown client_id: %s", req.ClientID)
+		}
+		return nil, err
+	}
+	setting, err := s.cache.GetServiceChallengeSetting(ctx, req.Audience, req.Type)
+	if err != nil {
+		if errs.IsKind(err, errs.KindNotFound) {
+			return nil, autherrors.NewInvalidRequestf("challenge type %q is not configured for service %s", req.Type, req.Audience)
+		}
+		return nil, err
+	}
+	if !slices.Contains(setting.ChannelTypes, string(chType)) {
+		return nil, autherrors.NewInvalidRequestf("channel_type %q is not allowed for challenge type %q", chType, req.Type)
+	}
+	return setting, nil
+}
+
 // Probe 只读评估 Challenge 当前的失败访问控制状态（人机验证 / 锁定）。
 func (s *Service) Probe(ctx context.Context, challenge *types.Challenge) (aegisac.Decision, error) {
 	return s.ac.ProbeChallenge(ctx, challenge)
+}
+
+// ProbeCreateRate 检查并记录 Challenge 创建频率（IP + Channel 维度），结果写入 challenge.RetryAfter。
+func (s *Service) ProbeCreateRate(ctx context.Context, challenge *types.Challenge) error {
+	decision, err := s.ac.ProbeChallengeCreate(ctx, challenge)
+	if err != nil {
+		return err
+	}
+	if decision.Has(aegisac.RateLimited) {
+		return autherrors.NewTooManyRequests(decision.RetryAfter)
+	}
+	limits := challenge.Limits
+	if len(limits) == 0 {
+		limits = config.GetAccessCtlRule(config.ACScopeChallenge, string(challenge.ChannelType)).Rate
+	}
+	challenge.RetryAfter = config.GetRetryAfterFromLimits(limits)
+	return nil
 }
 
 // RequireCaptcha 为 Challenge 挂载人机验证前置条件。
@@ -88,16 +137,16 @@ func (s *Service) Initiate(ctx context.Context, challenge *types.Challenge) erro
 	return verifier.Initiate(ctx, challenge)
 }
 
-// Verify verifies Challenge proof (prerequisite or main proof)
-// For prerequisite: pass req.Type (e.g., "captcha") and req.Strategy
-// For main proof: pass challenge.ChannelType as verifier key
-func (s *Service) Verify(ctx context.Context, challenge *types.Challenge, req *VerifyRequest) (bool, error) {
+// Verify verifies Challenge proof (prerequisite or main proof).
+// Returns nil on success, authenticator.ErrVerificationFailed on proof mismatch,
+// or an error for invalid requests / infrastructure failures.
+func (s *Service) Verify(ctx context.Context, challenge *types.Challenge, req *VerifyRequest) error {
 	verifierKey := req.Type
 	isPrerequisite := challenge.Required.Contains(req.Type)
 
 	if isPrerequisite {
 		if err := s.validatePrerequisiteStrategy(challenge, req); err != nil {
-			return false, err
+			return err
 		}
 	} else {
 		verifierKey = string(challenge.ChannelType)
@@ -105,25 +154,24 @@ func (s *Service) Verify(ctx context.Context, challenge *types.Challenge, req *V
 
 	proof, err := stringProof(req.Proof)
 	if err != nil {
-		return false, err
+		return err
 	}
 
 	verifier, err := s.getChallengeVerifier(verifierKey)
 	if err != nil {
-		return false, err
+		return err
 	}
 
-	ok, err := verifier.Verify(ctx, challenge, proof)
-	if err != nil {
+	if err := verifier.Verify(ctx, challenge, proof); err != nil {
 		logger.Warnf("[Challenge] verification failed for %s: %v", verifierKey, err)
-		return false, err
+		return err
 	}
 
-	if ok && isPrerequisite {
+	if isPrerequisite {
 		challenge.Required[req.Type].Verified = true
 	}
 
-	return ok, nil
+	return nil
 }
 
 // CanExchange reports whether the given channelType supports the Exchanger interface

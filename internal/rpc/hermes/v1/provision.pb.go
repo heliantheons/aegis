@@ -2141,6 +2141,7 @@ type ServiceChallengeSetting struct {
 	Limits        map[string]int32       `protobuf:"bytes,5,rep,name=limits,proto3" json:"limits,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
 	CreatedAt     *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
 	UpdatedAt     *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
+	ChannelTypes  []string               `protobuf:"bytes,8,rep,name=channel_types,json=channelTypes,proto3" json:"channel_types,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2220,6 +2221,13 @@ func (x *ServiceChallengeSetting) GetCreatedAt() *timestamppb.Timestamp {
 func (x *ServiceChallengeSetting) GetUpdatedAt() *timestamppb.Timestamp {
 	if x != nil {
 		return x.UpdatedAt
+	}
+	return nil
+}
+
+func (x *ServiceChallengeSetting) GetChannelTypes() []string {
+	if x != nil {
+		return x.ChannelTypes
 	}
 	return nil
 }
@@ -2467,7 +2475,7 @@ const file_v1_provision_proto_rawDesc = "" +
 	"!GetServiceChallengeSettingRequest\x12\x1d\n" +
 	"\n" +
 	"service_id\x18\x01 \x01(\tR\tserviceId\x12\x12\n" +
-	"\x04type\x18\x02 \x01(\tR\x04type\"\xf4\x02\n" +
+	"\x04type\x18\x02 \x01(\tR\x04type\"\x99\x03\n" +
 	"\x17ServiceChallengeSetting\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\rR\x02id\x12\x1d\n" +
 	"\n" +
@@ -2479,7 +2487,8 @@ const file_v1_provision_proto_rawDesc = "" +
 	"\n" +
 	"created_at\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\x129\n" +
 	"\n" +
-	"updated_at\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\x1a9\n" +
+	"updated_at\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\x12#\n" +
+	"\rchannel_types\x18\b \x03(\tR\fchannelTypes\x1a9\n" +
 	"\vLimitsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\x05R\x05value:\x028\x012\xed\r\n" +

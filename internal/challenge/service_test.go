@@ -19,8 +19,8 @@ type captchaAuthStub struct {
 func (*captchaAuthStub) Type() string                         { return string(types.ChannelTypeCaptcha) }
 func (*captchaAuthStub) ConnectionType() types.ConnectionType { return types.ConnTypeVChan }
 func (s *captchaAuthStub) Prepare() *types.ConnectionConfig   { return s.cfg }
-func (*captchaAuthStub) Authenticate(context.Context, *types.AuthFlow, ...any) (bool, error) {
-	return true, nil
+func (*captchaAuthStub) Authenticate(context.Context, *types.AuthFlow, ...any) error {
+	return nil
 }
 
 type challengeACStub struct {
@@ -31,6 +31,10 @@ type challengeACStub struct {
 
 func (s *challengeACStub) ProbeChallenge(context.Context, *types.Challenge) (aegisac.Decision, error) {
 	return s.probeDecision, nil
+}
+
+func (s *challengeACStub) ProbeChallengeCreate(context.Context, *types.Challenge) (aegisac.Decision, error) {
+	return aegisac.Decision{}, nil
 }
 
 func (s *challengeACStub) RecordChallengeFailure(context.Context, *types.Challenge) (aegisac.Decision, error) {

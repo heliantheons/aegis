@@ -99,10 +99,11 @@ func challengeSettingFromProto(pb *hermesv1.ServiceChallengeSetting) *models.Ser
 		return nil
 	}
 	cs := &models.ServiceChallengeSetting{
-		ID:        uint(pb.Id),
-		ServiceID: pb.ServiceId,
-		Type:      pb.Type,
-		ExpiresIn: uint(pb.ExpiresIn),
+		ID:           uint(pb.Id),
+		ServiceID:    pb.ServiceId,
+		Type:         pb.Type,
+		ChannelTypes: append([]string(nil), pb.ChannelTypes...),
+		ExpiresIn:    uint(pb.ExpiresIn),
 	}
 	if len(pb.Limits) > 0 {
 		cs.Limits = make(models.RateLimits, len(pb.Limits))

@@ -3,11 +3,15 @@ package authenticator
 
 import (
 	"context"
+	"errors"
 	"sync"
 
 	"github.com/heliantheons/aegis/internal/types"
 	"github.com/heliantheons/aegis/models"
 )
+
+// ErrVerificationFailed 表示凭证/验证码/签名等业务校验未通过（区别于底层基础设施错误）。
+var ErrVerificationFailed = errors.New("verification failed")
 
 // Authenticator 统一认证器接口
 // 所有认证方式（IDP、VChan、Factor）都实现此接口
@@ -24,9 +28,8 @@ type Authenticator interface {
 	// Authenticate 执行认证
 	// flow: 认证流程上下文（包含当前 Connection、ConnectionMap 等）
 	// params: 认证参数（proof、principal、strategy 等，由各实现自行解析）
-	// 返回: (是否成功, 错误)
-	// 认证器内部负责更新 flow 的副作用（如 Identities、Verified 等）
-	Authenticate(ctx context.Context, flow *types.AuthFlow, params ...any) (bool, error)
+	// 认证器内部负责更新 flow 的副作用（如 Identities、Verified 等）；返回 nil 表示认证成功
+	Authenticate(ctx context.Context, flow *types.AuthFlow, params ...any) error
 }
 
 // ChallengeVerifier 两阶段 Challenge 验证能力接口
@@ -37,8 +40,8 @@ type ChallengeVerifier interface {
 	// 限流冷却时间写入 challenge.RetryAfter
 	Initiate(ctx context.Context, challenge *types.Challenge) error
 
-	// Verify 验证 Challenge proof
-	Verify(ctx context.Context, challenge *types.Challenge, proof string) (bool, error)
+	// Verify 验证 Challenge proof；业务凭证不匹配时返回 ErrVerificationFailed
+	Verify(ctx context.Context, challenge *types.Challenge, proof string) error
 }
 
 // IdentityResolver 身份解析能力接口

@@ -6,9 +6,7 @@ import (
 	"strings"
 
 	tokendef "github.com/heliantheons/aegis-go/utilities/token"
-	"github.com/heliantheons/aegis/config"
 	autherrors "github.com/heliantheons/aegis/errors"
-	aegisac "github.com/heliantheons/aegis/internal/accessctl"
 	"github.com/heliantheons/aegis/internal/authenticator"
 	"github.com/heliantheons/aegis/internal/authenticator/factor"
 	"github.com/heliantheons/aegis/internal/types"
@@ -33,18 +31,13 @@ var (
 // Challenge 阶段（Initiate / Verify）：委托 provider 处理。
 type FactorAuthenticator struct {
 	provider      factor.Provider
-	ac            *aegisac.Manager
 	tokenVerifier ChallengeTokenVerifier
 }
 
 // NewFactorAuthenticator 创建认证因子认证器
-func NewFactorAuthenticator(provider factor.Provider, ac *aegisac.Manager, tokenVerifier ChallengeTokenVerifier) *FactorAuthenticator {
-	if ac == nil {
-		panic("authenticate: factor authenticator requires accessctl manager")
-	}
+func NewFactorAuthenticator(provider factor.Provider, tokenVerifier ChallengeTokenVerifier) *FactorAuthenticator {
 	return &FactorAuthenticator{
 		provider:      provider,
-		ac:            ac,
 		tokenVerifier: tokenVerifier,
 	}
 }
@@ -74,54 +67,54 @@ func (a *FactorAuthenticator) Prepare() *types.ConnectionConfig {
 //  1. token 签名和有效期有效
 //  2. token 类型为 ChallengeToken
 //  3. token.typ 以 "{delegatingIDP}:" 为前缀（如 staff:verify），确保 challenge 与主身份绑定
-func (a *FactorAuthenticator) Authenticate(ctx context.Context, flow *types.AuthFlow, params ...any) (bool, error) {
+func (a *FactorAuthenticator) Authenticate(ctx context.Context, flow *types.AuthFlow, params ...any) error {
 	if len(params) < 1 {
-		return false, autherrors.NewInvalidRequest("challenge token is required")
+		return autherrors.NewInvalidRequest("challenge token is required")
 	}
 	proof, ok := params[0].(string)
 	if !ok || proof == "" {
-		return false, autherrors.NewInvalidRequest("challenge token must be a non-empty string")
+		return autherrors.NewInvalidRequest("challenge token must be a non-empty string")
 	}
 
 	t, err := a.tokenVerifier.Verify(ctx, proof)
 	if err != nil {
 		logger.Errorf("[Factor] challenge-token 验证失败 - Factor: %s, Error: %v, ProofLen: %d", a.Type(), err, len(proof))
-		return false, autherrors.NewInvalidCredentials("invalid challenge token")
+		return autherrors.NewInvalidCredentials("invalid challenge token")
 	}
 
 	ct, ok := t.(*tokendef.ChallengeToken)
 	if !ok {
-		return false, autherrors.NewInvalidCredentials("proof is not a challenge token")
+		return autherrors.NewInvalidCredentials("proof is not a challenge token")
 	}
 
 	if ct.Channel() != types.ChannelType(a.Type()) {
-		return false, autherrors.NewInvalidRequestf("challenge token channel %q does not match factor %q", ct.Channel(), a.Type())
+		return autherrors.NewInvalidRequestf("challenge token channel %q does not match factor %q", ct.Channel(), a.Type())
 	}
 
 	delegatingIDP := findDelegatingIDP(flow, a.Type())
 	if delegatingIDP == "" {
-		return false, autherrors.NewInvalidRequest("factor is not a delegate of any IDP")
+		return autherrors.NewInvalidRequest("factor is not a delegate of any IDP")
 	}
 
 	expectedPrefix := delegatingIDP + ":"
 	if !strings.HasPrefix(ct.GetType(), expectedPrefix) {
-		return false, autherrors.NewInvalidRequestf("challenge token type %q is not valid for IDP %q", ct.GetType(), delegatingIDP)
+		return autherrors.NewInvalidRequestf("challenge token type %q is not valid for IDP %q", ct.GetType(), delegatingIDP)
 	}
 
 	// 通过 IDP Provider 查找用户信息并填充 identity
 	principal := ct.Subject()
 	idpAuth, ok := authenticator.GlobalRegistry().Get(delegatingIDP)
 	if !ok {
-		return false, errs.Internal(fmt.Errorf("delegating IDP %q not registered", delegatingIDP))
+		return errs.Internal(fmt.Errorf("delegating IDP %q not registered", delegatingIDP))
 	}
 	resolver, ok := idpAuth.(authenticator.IdentityResolver)
 	if !ok {
-		return false, errs.Internal(fmt.Errorf("delegating IDP %q does not support identity resolve", delegatingIDP))
+		return errs.Internal(fmt.Errorf("delegating IDP %q does not support identity resolve", delegatingIDP))
 	}
 	userInfo, err := resolver.Resolve(ctx, principal)
 	if err != nil {
 		logger.Errorf("[Factor] IDP 用户查找失败 - Factor: %s, IDP: %s, Principal: %s, Error: %v", a.Type(), delegatingIDP, principal, err)
-		return false, autherrors.NewInvalidCredentials("failed to resolve user for delegate")
+		return autherrors.NewInvalidCredentials("failed to resolve user for delegate")
 	}
 
 	domain := flow.Application.DomainID
@@ -136,38 +129,19 @@ func (a *FactorAuthenticator) Authenticate(ctx context.Context, flow *types.Auth
 	}
 
 	logger.Infof("[Factor] challenge-token 验证通过 - Factor: %s, IDP: %s, Type: %s, Principal: %s", a.Type(), delegatingIDP, ct.GetType(), principal)
-	return true, nil
+	return nil
 }
 
 // ==================== ChallengeVerifier 实现 ====================
 
+// Initiate 执行 Challenge 初始化副作用（委托 factor.Provider.Initiate）
 func (a *FactorAuthenticator) Initiate(ctx context.Context, challenge *types.Challenge) error {
-	if err := a.probeRate(ctx, challenge); err != nil {
-		return err
-	}
 	return a.provider.Initiate(ctx, challenge)
 }
 
 // Verify 验证 Challenge proof（委托 factor.Provider.Verify）
-func (a *FactorAuthenticator) Verify(ctx context.Context, challenge *types.Challenge, proof string) (bool, error) {
+func (a *FactorAuthenticator) Verify(ctx context.Context, challenge *types.Challenge, proof string) error {
 	return a.provider.Verify(ctx, challenge, proof)
-}
-
-// probeRate 检查并记录限流（IP + Channel 维度），结果写入 challenge.RetryAfter。
-func (a *FactorAuthenticator) probeRate(ctx context.Context, challenge *types.Challenge) error {
-	decision, err := a.ac.ProbeChallengeCreate(ctx, challenge)
-	if err != nil {
-		return err
-	}
-	if decision.Has(aegisac.RateLimited) {
-		return autherrors.NewTooManyRequests(decision.RetryAfter)
-	}
-	limits := challenge.Limits
-	if len(limits) == 0 {
-		limits = config.GetAccessCtlRule(config.ACScopeChallenge, string(challenge.ChannelType)).Rate
-	}
-	challenge.RetryAfter = config.GetRetryAfterFromLimits(limits)
-	return nil
 }
 
 // findDelegatingIDP 查找 ConnectionMap 中哪个 IDP 的 Delegate 列表包含指定 connection
