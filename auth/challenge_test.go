@@ -72,17 +72,17 @@ func TestInitiateChallengeValidation(t *testing.T) {
 			body: map[string]any{
 				"client_id":    "czwei",
 				"audience":     "iris",
-				"type":         "mfa:verify",
+				"type":         "user:phone",
 				"channel_type": "wxmp",
 			},
 			status: http.StatusBadRequest,
 		},
 		{
-			name: "rejects empty channel for email-code",
+			name: "rejects empty channel for email-code on staff:email",
 			body: map[string]any{
 				"client_id":    "piris",
 				"audience":     "iris",
-				"type":         "mfa:verify",
+				"type":         "staff:email",
 				"channel_type": "email-code",
 			},
 			status: http.StatusBadRequest,
@@ -141,7 +141,51 @@ func TestInitiateChallengeValidation(t *testing.T) {
 			status: http.StatusBadRequest,
 		},
 		{
-			name: "rejects unauthenticated mfa:verify for email-code",
+			name: "rejects unauthenticated staff:email for email-code",
+			body: map[string]any{
+				"client_id":    "piris",
+				"audience":     "iris",
+				"type":         "staff:email",
+				"channel_type": "email-code",
+				"channel":      "alice@example.com",
+			},
+			status: http.StatusUnauthorized,
+		},
+		{
+			name: "rejects unauthenticated user:email for email-code",
+			body: map[string]any{
+				"client_id":    "czwei",
+				"audience":     "iris",
+				"type":         "user:email",
+				"channel_type": "email-code",
+				"channel":      "bob@example.com",
+			},
+			status: http.StatusUnauthorized,
+		},
+		{
+			name: "rejects unauthenticated user:phone for wxmp exchange",
+			body: map[string]any{
+				"client_id":    "czwei",
+				"audience":     "iris",
+				"type":         "user:phone",
+				"channel_type": "wxmp",
+				"channel":      "wx-code-1",
+			},
+			status: http.StatusUnauthorized,
+		},
+		{
+			name: "rejects exchange channel for mfa:verify",
+			body: map[string]any{
+				"client_id":    "czwei",
+				"audience":     "iris",
+				"type":         "mfa:verify",
+				"channel_type": "wxmp",
+				"channel":      "wx-code-1",
+			},
+			status: http.StatusBadRequest,
+		},
+		{
+			name: "rejects client-supplied channel for mfa:verify",
 			body: map[string]any{
 				"client_id":    "piris",
 				"audience":     "iris",
@@ -149,16 +193,15 @@ func TestInitiateChallengeValidation(t *testing.T) {
 				"channel_type": "email-code",
 				"channel":      "alice@example.com",
 			},
-			status: http.StatusUnauthorized,
+			status: http.StatusBadRequest,
 		},
 		{
-			name: "rejects unauthenticated mfa:verify for wxmp exchange",
+			name: "rejects unauthenticated mfa:verify for email-code",
 			body: map[string]any{
-				"client_id":    "czwei",
+				"client_id":    "piris",
 				"audience":     "iris",
 				"type":         "mfa:verify",
-				"channel_type": "wxmp",
-				"channel":      "wx-code-1",
+				"channel_type": "email-code",
 			},
 			status: http.StatusUnauthorized,
 		},
@@ -245,6 +288,7 @@ func (r *memoryChallengeRedis) Eval(_ context.Context, _ string, keys []string, 
 type stubChallengeHermesConn struct {
 	grpc.ClientConnInterface
 	apps       map[string]*hermesv1.Application
+	users      map[string]*hermesv1.DecryptedUser
 	emailUsers map[string]*hermesv1.DecryptedUser
 	phoneUsers map[string]*hermesv1.DecryptedUser
 	identities map[string][]*hermesv1.UserIdentity
@@ -283,6 +327,17 @@ func (s *stubChallengeHermesConn) Invoke(_ context.Context, method string, args,
 			return status.Error(codes.NotFound, "challenge setting not found")
 		}
 		proto.Merge(replyMsg, setting)
+		return nil
+	case hermesv1.UserService_GetDecryptedUser_FullMethodName:
+		req, ok := args.(*hermesv1.OpenIDRequest)
+		if !ok {
+			return errors.New("unexpected openid request")
+		}
+		u, exists := s.users[req.GetOpenid()]
+		if !exists {
+			return status.Error(codes.NotFound, "user not found")
+		}
+		proto.Merge(replyMsg, u)
 		return nil
 	case hermesv1.UserService_GetByEmail_FullMethodName:
 		s.emailCalls++
@@ -611,19 +666,66 @@ func TestChallengeSilentDropAndUnifiedVerifyError(t *testing.T) {
 		}
 	})
 
-	t.Run("mfa:verify skips user existence check and sends to new email", func(t *testing.T) {
+	t.Run("staff:email skips user existence check and sends to new email", func(t *testing.T) {
 		hermesStub := newHermes()
 		h, sender, ev, _ := newTestEmailChallengeHarness(t, hermesStub)
-		ch := types.NewChallenge("piris", "iris", "mfa:verify", types.ChannelTypeEmailOTP, "brandnew@example.com", 5*time.Minute, map[string]int{"1m": 1}, "192.0.2.1")
+		ch := types.NewChallenge("piris", "iris", "staff:email", types.ChannelTypeEmailOTP, "brandnew@example.com", 5*time.Minute, map[string]int{"1m": 1}, "192.0.2.1")
 
 		if err := h.initiateChallenge(t.Context(), ch); err != nil {
 			t.Fatalf("initiateChallenge() error = %v", err)
 		}
 		if hermesStub.emailCalls != 0 {
-			t.Fatalf("mfa:verify should not query user existence, got %d calls", hermesStub.emailCalls)
+			t.Fatalf("staff:email should not query user existence, got %d calls", hermesStub.emailCalls)
 		}
 		if len(sender.requests) != 1 || len(ev.initiated) != 1 {
-			t.Fatalf("mfa:verify should send email; emails=%d events=%d", len(sender.requests), len(ev.initiated))
+			t.Fatalf("staff:email should send email; emails=%d events=%d", len(sender.requests), len(ev.initiated))
+		}
+	})
+
+	t.Run("mfa:verify resolves current user bound email and phone and rejects unbound or disabled users", func(t *testing.T) {
+		verifiedEmail := "Alice@Example.com"
+		unverifiedEmail := "pending@example.com"
+		hermesStub := &stubChallengeHermesConn{
+			users: map[string]*hermesv1.DecryptedUser{
+				"u-verified": {
+					User:  &hermesv1.User{Openid: "u-verified", Email: &verifiedEmail, EmailVerified: true, Status: 0},
+					Phone: "13800138000",
+				},
+				"u-unverified": {
+					User: &hermesv1.User{Openid: "u-unverified", Email: &unverifiedEmail, EmailVerified: false, Status: 0},
+				},
+				"u-disabled": {
+					User:  &hermesv1.User{Openid: "u-disabled", Email: &verifiedEmail, EmailVerified: true, Status: 1},
+					Phone: "13800138001",
+				},
+			},
+		}
+		h, _, _, _ := newTestEmailChallengeHarness(t, hermesStub)
+
+		req := &challenge.InitiateRequest{Type: "mfa:verify", ChannelType: string(types.ChannelTypeEmailOTP)}
+		if err := h.resolveMFADeliveryChannel(t.Context(), req, types.ChannelTypeEmailOTP, "u-verified"); err != nil {
+			t.Fatalf("resolveMFADeliveryChannel(email) error = %v", err)
+		}
+		if req.Channel != "alice@example.com" {
+			t.Fatalf("resolved email channel = %q, want alice@example.com", req.Channel)
+		}
+
+		phoneReq := &challenge.InitiateRequest{Type: "mfa:verify", ChannelType: string(types.ChannelTypeSmsOTP)}
+		if err := h.resolveMFADeliveryChannel(t.Context(), phoneReq, types.ChannelTypeSmsOTP, "u-verified"); err != nil {
+			t.Fatalf("resolveMFADeliveryChannel(sms) error = %v", err)
+		}
+		if phoneReq.Channel != "13800138000" {
+			t.Fatalf("resolved phone channel = %q, want 13800138000", phoneReq.Channel)
+		}
+
+		if err := h.resolveMFADeliveryChannel(t.Context(), &challenge.InitiateRequest{}, types.ChannelTypeEmailOTP, "u-unverified"); !autherrors.Is(err, autherrors.CodeInvalidRequest) {
+			t.Fatalf("unverified email error = %v, want invalid_request", err)
+		}
+		if err := h.resolveMFADeliveryChannel(t.Context(), &challenge.InitiateRequest{}, types.ChannelTypeSmsOTP, "u-unverified"); !autherrors.Is(err, autherrors.CodeInvalidRequest) {
+			t.Fatalf("unbound phone error = %v, want invalid_request", err)
+		}
+		if err := h.resolveMFADeliveryChannel(t.Context(), &challenge.InitiateRequest{}, types.ChannelTypeEmailOTP, "u-disabled"); !autherrors.Is(err, autherrors.CodeAccessDenied) {
+			t.Fatalf("disabled user error = %v, want access_denied", err)
 		}
 	})
 

@@ -27,6 +27,31 @@ const (
 	ChannelTypeAlipayMP = token.ChannelTypeAlipayMP
 )
 
+// AssuranceLevel 验证渠道的认证强度等级。
+// 仅具备挑战-应答过程的验证类因子具备等级；人机前置（captcha）与小程序交换类（wxmp/ttmp/almp）为 AssuranceLevelNone。
+type AssuranceLevel uint8
+
+const (
+	AssuranceLevelNone AssuranceLevel = iota // 非验证因子（captcha）与平台交换类（wxmp / ttmp / almp）
+	AssuranceLevel1                          // 受限带外因子（email-code / sms-code / telegram-code）
+	AssuranceLevel2                          // 离线占有因子（totp）
+	AssuranceLevel3                          // 抗钓鱼公钥因子（webauthn）
+)
+
+// ChannelAssuranceLevel 返回渠道的认证强度等级。
+func ChannelAssuranceLevel(chType ChannelType) AssuranceLevel {
+	switch chType {
+	case ChannelTypeWebAuthn:
+		return AssuranceLevel3
+	case ChannelTypeTOTP:
+		return AssuranceLevel2
+	case ChannelTypeSmsOTP, ChannelTypeEmailOTP, ChannelTypeTgOTP:
+		return AssuranceLevel1
+	default:
+		return AssuranceLevelNone
+	}
+}
+
 // ChallengeRequiredConfig 前置条件配置
 // 响应序列化时不输出 Verified，Redis 序列化时输出
 type ChallengeRequiredConfig struct {
@@ -87,7 +112,7 @@ type Challenge struct {
 	ID           string            `json:"id"`
 	ClientID     string            `json:"client_id"`          // 发起验证的应用 ID
 	Audience     string            `json:"audience"`           // 目标服务 ID
-	Type         string            `json:"type,omitempty"`     // 业务场景（如 staff:verify / user:verify / staff:reset / user:reset / mfa:verify）
+	Type         string            `json:"type,omitempty"`     // 业务场景（如 staff:verify / staff:reset / staff:email / user:verify / user:reset / user:email / user:phone / mfa:verify）
 	ChannelType  ChannelType       `json:"channel_type"`       // 验证方式（email-code / totp / sms-code / webauthn / captcha / wxmp ...）
 	Channel      string            `json:"channel,omitempty"`  // 验证目标（邮箱 / 手机号 / user_id / wx_code ...）
 	Required     ChallengeRequired `json:"required,omitempty"` // 前置条件（如 captcha）

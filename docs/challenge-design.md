@@ -32,7 +32,7 @@ Challenge 请求由三个维度描述。
 
 ### 2.1 Type（业务场景）
 
-**由业务 Service 定义**，描述"为什么要做这个验证"。例如 `staff:verify` / `user:verify`（delegate 登录）、`staff:reset` / `user:reset`（按身份区分验证方式的密码重置）、`mfa:verify`（个人中心通用安全校验）等，可按需扩展。
+**由业务 Service 定义**，描述"为什么要做这个验证"。例如 `staff:verify` / `user:verify`（delegate 登录）、`staff:reset` / `user:reset`（按身份区分验证方式的密码重置）、`staff:email` / `user:email` / `user:phone`（已登录态联系方式归属验证）、`mfa:verify`（已登录态当前用户身份步升校验）等，可按需扩展。
 
 Type 的作用：
 

@@ -29,7 +29,10 @@ import (
 
 const (
 	ChallengeTypeStaffReset = "staff:reset"
+	ChallengeTypeStaffEmail = "staff:email"
 	ChallengeTypeUserReset  = "user:reset"
+	ChallengeTypeUserEmail  = "user:email"
+	ChallengeTypeUserPhone  = "user:phone"
 	ChallengeTypeMFAVerify  = "mfa:verify"
 )
 
@@ -161,7 +164,7 @@ func (h *Handler) UpdateProfile(c *gin.Context) {
 }
 
 // UpdateEmail PUT /api/email
-// 校验并一次性消费 X-Challenge-Token（type=mfa:verify, chn∈ChannelsEmail），将凭证证明的邮箱写入当前用户并标记 email_verified=true。
+// 校验并一次性消费 X-Challenge-Token（type∈{staff:email, user:email}, chn∈ChannelsEmail），将凭证证明的邮箱写入当前用户并标记 email_verified=true。
 func (h *Handler) UpdateEmail(c *gin.Context) {
 	ctx := c.Request.Context()
 	openid := guard.OpenID(ctx)
@@ -176,7 +179,7 @@ func (h *Handler) UpdateEmail(c *gin.Context) {
 		return
 	}
 
-	ct, err := h.verifyChallenge(ctx, challengeToken, ChallengeTypeMFAVerify, tokendef.ChannelsEmail...)
+	ct, err := h.verifyChallenge(ctx, challengeToken, []string{ChallengeTypeStaffEmail, ChallengeTypeUserEmail}, tokendef.ChannelsEmail...)
 	if err != nil {
 		h.writeError(c, err)
 		return
@@ -202,7 +205,7 @@ func (h *Handler) UpdateEmail(c *gin.Context) {
 }
 
 // UpdatePhone PUT /api/phone
-// 校验并一次性消费 X-Challenge-Token（type=mfa:verify, chn∈ChannelsMobile），将凭证证明的手机号写入当前用户。
+// 校验并一次性消费 X-Challenge-Token（type=user:phone, chn∈ChannelsMobile），将凭证证明的手机号写入当前用户。
 func (h *Handler) UpdatePhone(c *gin.Context) {
 	ctx := c.Request.Context()
 	openid := guard.OpenID(ctx)
@@ -217,7 +220,7 @@ func (h *Handler) UpdatePhone(c *gin.Context) {
 		return
 	}
 
-	ct, err := h.verifyChallenge(ctx, challengeToken, ChallengeTypeMFAVerify, tokendef.ChannelsMobile...)
+	ct, err := h.verifyChallenge(ctx, challengeToken, []string{ChallengeTypeUserPhone}, tokendef.ChannelsMobile...)
 	if err != nil {
 		h.writeError(c, err)
 		return
@@ -673,7 +676,11 @@ func (h *Handler) verifyPasswordResetChallenge(ctx context.Context, challengeTok
 		}
 		return ct, nil
 	case ChallengeTypeUserReset:
-		if !ct.Channel().IsMobile() && !ct.Channel().IsMFA() {
+		if !slices.Contains([]tokendef.ChannelType{
+			tokendef.ChannelTypeSmsOTP,
+			tokendef.ChannelTypeTOTP,
+			tokendef.ChannelTypeWebAuthn,
+		}, ct.Channel()) {
 			return nil, errors.NewChallengeExpired("challenge token channel is not valid for " + ChallengeTypeUserReset)
 		}
 		return ct, nil
@@ -684,7 +691,8 @@ func (h *Handler) verifyPasswordResetChallenge(ctx context.Context, challengeTok
 
 func (h *Handler) verifyChallenge(
 	ctx context.Context,
-	challengeToken, expectedType string,
+	challengeToken string,
+	expectedTypes []string,
 	allowedChannels ...tokendef.ChannelType,
 ) (*tokendef.ChallengeToken, error) {
 	if h.tokenVerifier == nil {
@@ -698,11 +706,11 @@ func (h *Handler) verifyChallenge(
 	if !ok {
 		return nil, errors.NewChallengeExpired("invalid challenge token type")
 	}
-	if ct.Audience() != h.audience || ct.GetType() != expectedType || ct.Subject() == "" {
-		return nil, errors.NewChallengeExpired("challenge token is not valid for " + expectedType)
+	if ct.Audience() != h.audience || !slices.Contains(expectedTypes, ct.GetType()) || ct.Subject() == "" {
+		return nil, errors.NewChallengeExpired("challenge token is not valid for requested operation")
 	}
 	if len(allowedChannels) > 0 && !slices.Contains(allowedChannels, ct.Channel()) {
-		return nil, errors.NewChallengeExpired("challenge token channel is not valid for " + expectedType)
+		return nil, errors.NewChallengeExpired("challenge token channel is not valid for " + ct.GetType())
 	}
 	return ct, nil
 }
