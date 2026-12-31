@@ -36,6 +36,7 @@ const (
 	ChallengeDataSiteKey = "site_key" // Captcha 站点密钥
 	ChallengeDataNext    = "next"     // 下一步操作类型
 	ChallengeDataOptions = "options"  // WebAuthn public key options
+	ChallengeDataSubject = "subject"  // 签发 ChallengeToken 时的覆盖主体（如 mfa:verify 统一签发当前用户 openID）
 )
 
 // ==================== Access Control Key 前缀 ====================

@@ -134,6 +134,8 @@ func otpScene(typ string) string {
 		return "otp_register"
 	case "staff:reset", "user:reset":
 		return "otp_reset_password"
+	case "staff:email", "user:email":
+		return "otp_bind_email"
 	case "mfa:verify":
 		return "otp_mfa"
 	case "verify_identity":

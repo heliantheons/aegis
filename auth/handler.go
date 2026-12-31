@@ -379,8 +379,8 @@ func (h *Handler) InitiateChallenge(c *gin.Context) {
 
 	ctx := helpers.WithRemoteIP(c.Request.Context(), c.ClientIP())
 
-	// 1. 校验请求通道格式与登录态（totp / mfa:verify）
-	chType, err := h.resolveChallengeChannel(c, &req)
+	// 1. 校验请求通道格式、认证等级与登录态
+	chType, authOpenID, err := h.resolveChallengeChannel(c, &req)
 	if err != nil {
 		h.errorResponse(c, err)
 		return
@@ -399,8 +399,12 @@ func (h *Handler) InitiateChallenge(c *gin.Context) {
 		return
 	}
 
-	// 4. 创建 Challenge（携带 Limits 和 IP）
-	ch := req.NewChallenge(setting, c.ClientIP())
+	// 4. 创建 Challenge（mfa:verify 带外验证因子由后端解析当前用户已绑定目标，签发主体固定为 openID）
+	ch, err := h.createChallenge(ctx, &req, chType, authOpenID, setting, c.ClientIP())
+	if err != nil {
+		h.errorResponse(c, err)
+		return
+	}
 
 	// 5. 访问控制预检（锁定返回 429，命中人机验证则挂载 captcha 前置条件）
 	decision, err := h.challengeSvc.Probe(ctx, ch)
@@ -428,7 +432,7 @@ func (h *Handler) InitiateChallenge(c *gin.Context) {
 		return
 	}
 
-	// 4. initiate challenge (限流 + send OTP, etc.) → save
+	// 6. 发起 Challenge（限流 + 发送验证码等副作用）并持久化
 	if err := h.initiateChallenge(ctx, ch); err != nil {
 		h.errorResponse(c, err)
 		return
@@ -1109,26 +1113,115 @@ func (h *Handler) handleExchange(c *gin.Context, ctx context.Context, req *chall
 	})
 }
 
-func (h *Handler) resolveChallengeChannel(c *gin.Context, req *challenge.InitiateRequest) (types.ChannelType, error) {
+func (h *Handler) resolveChallengeChannel(c *gin.Context, req *challenge.InitiateRequest) (types.ChannelType, string, error) {
 	chType := types.ChannelType(req.ChannelType)
 	if !chType.IsValid() {
-		return "", autherrors.NewInvalidRequestf("unsupported channel_type %q", req.ChannelType)
+		return "", "", autherrors.NewInvalidRequestf("unsupported channel_type %q", req.ChannelType)
 	}
 	req.Type = strings.TrimSpace(req.Type)
 	if req.Type == "" {
-		return "", autherrors.NewInvalidRequest("type is required")
+		return "", "", autherrors.NewInvalidRequest("type is required")
 	}
 
 	req.Channel = strings.TrimSpace(req.Channel)
+	if req.Type == profile.ChallengeTypeMFAVerify {
+		openID, err := h.bindMFAChallenge(c, req, chType)
+		return chType, openID, err
+	}
+
 	if err := h.bindChallengeChannel(c, req, chType); err != nil {
+		return "", "", err
+	}
+	if requiresAuthenticatedChallenge(req.Type) && chType != types.ChannelTypeTOTP {
+		openID, err := h.requireAuthenticatedOpenID(c, req.Audience)
+		if err != nil {
+			return "", "", err
+		}
+		return chType, openID, nil
+	}
+	return chType, "", nil
+}
+
+func requiresAuthenticatedChallenge(challengeType string) bool {
+	switch challengeType {
+	case profile.ChallengeTypeStaffEmail,
+		profile.ChallengeTypeUserEmail,
+		profile.ChallengeTypeUserPhone:
+		return true
+	default:
+		return false
+	}
+}
+
+func (h *Handler) bindMFAChallenge(c *gin.Context, req *challenge.InitiateRequest, chType types.ChannelType) (string, error) {
+	if types.ChannelAssuranceLevel(chType) == types.AssuranceLevelNone {
+		return "", autherrors.NewInvalidRequestf("channel_type %q is not a verification factor for mfa:verify", chType)
+	}
+	if req.Channel != "" {
+		return "", autherrors.NewInvalidRequest("channel is not allowed for mfa:verify")
+	}
+	openID, err := h.requireAuthenticatedOpenID(c, req.Audience)
+	if err != nil {
 		return "", err
 	}
-	if req.Type == profile.ChallengeTypeMFAVerify && chType != types.ChannelTypeTOTP {
-		if _, err := h.requireAuthenticatedOpenID(c, req.Audience); err != nil {
-			return "", err
+	if chType.IsMFA() {
+		req.Channel = openID
+	}
+	return openID, nil
+}
+
+func (h *Handler) createChallenge(
+	ctx context.Context,
+	req *challenge.InitiateRequest,
+	chType types.ChannelType,
+	authOpenID string,
+	setting *models.ServiceChallengeSetting,
+	ip string,
+) (*types.Challenge, error) {
+	if req.Type == profile.ChallengeTypeMFAVerify && !chType.IsMFA() {
+		if err := h.resolveMFADeliveryChannel(ctx, req, chType, authOpenID); err != nil {
+			return nil, err
 		}
 	}
-	return chType, nil
+	ch := req.NewChallenge(setting, ip)
+	if req.Type == profile.ChallengeTypeMFAVerify && ch.Channel != authOpenID {
+		ch.SetData(types.ChallengeDataSubject, authOpenID)
+	}
+	return ch, nil
+}
+
+func (h *Handler) resolveMFADeliveryChannel(ctx context.Context, req *challenge.InitiateRequest, chType types.ChannelType, openID string) error {
+	if h.userSvc == nil {
+		return errs.Internal(errors.New("user service is required for mfa challenge"))
+	}
+	u, err := h.userSvc.GetUser(ctx, openID)
+	if err != nil {
+		return err
+	}
+	if u == nil || !u.IsActive() {
+		return autherrors.NewAccessDenied("user account is disabled")
+	}
+	switch chType {
+	case types.ChannelTypeEmailOTP:
+		if u.Email == nil || !u.EmailVerified {
+			return autherrors.NewInvalidRequest("verified email is not bound to account")
+		}
+		email, ok := user.ParseEmail(*u.Email)
+		if !ok {
+			return autherrors.NewInvalidRequest("verified email is not bound to account")
+		}
+		req.Channel = strings.ToLower(email)
+		return nil
+	case types.ChannelTypeSmsOTP:
+		phone := strings.TrimSpace(u.Phone)
+		if phone == "" {
+			return autherrors.NewInvalidRequest("phone is not bound to account")
+		}
+		req.Channel = phone
+		return nil
+	default:
+		return autherrors.NewInvalidRequestf("channel_type %q is not supported for mfa:verify", chType)
+	}
 }
 
 func (h *Handler) bindChallengeChannel(c *gin.Context, req *challenge.InitiateRequest, chType types.ChannelType) error {
@@ -1306,7 +1399,11 @@ func (h *Handler) handleMainVerification(c *gin.Context, ctx context.Context, ch
 
 	h.challengeSvc.ResetFailure(ctx, ch)
 
-	if ch.Channel == "" {
+	subject := ch.GetStringData(types.ChallengeDataSubject)
+	if subject == "" {
+		subject = ch.Channel
+	}
+	if subject == "" {
 		h.errorResponse(c, errs.Internal(errors.New("challenge subject is empty")))
 		return
 	}
@@ -1315,7 +1412,7 @@ func (h *Handler) handleMainVerification(c *gin.Context, ctx context.Context, ch
 		logger.Warnf("[验证 Challenge] 删除 Challenge 失败: %v", err)
 	}
 
-	tokenStr, err := h.tokenSvc.IssueChallengeToken(ctx, ch.ClientID, ch.Audience, ch.Channel, ch.Type, ch.ChannelType, ch.ExpiresIn())
+	tokenStr, err := h.tokenSvc.IssueChallengeToken(ctx, ch.ClientID, ch.Audience, subject, ch.Type, ch.ChannelType, ch.ExpiresIn())
 	if err != nil {
 		logger.Errorf("[验证 Challenge] 签发 ChallengeToken 失败: %v", err)
 		h.errorResponse(c, fmt.Errorf("issue challenge token: %w", err))
@@ -1380,7 +1477,7 @@ func (h *Handler) initiateChallenge(ctx context.Context, ch *types.Challenge) er
 }
 
 // requiredChallengeIDP 返回已约定 Challenge 业务类型要求目标账号必须具备的 IDP 身份；
-// 返回空串表示不前置校验账号存在性（如已登录态 mfa:verify 绑定新联系方式）。
+// 返回空串表示不前置校验账号存在性（如已登录态 staff:email / user:email / user:phone 绑定新联系方式，或已由 UAT 绑定目标的 mfa:verify）。
 func requiredChallengeIDP(challengeType string) string {
 	switch challengeType {
 	case types.ConnStaff + ":verify", profile.ChallengeTypeStaffReset:

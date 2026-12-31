@@ -18,7 +18,7 @@ type ChallengeRequired = types.ChallengeRequired
 type InitiateRequest struct {
 	ClientID    string `json:"client_id" binding:"required"`    // 应用 ID
 	Audience    string `json:"audience" binding:"required"`     // 目标服务 ID
-	Type        string `json:"type,omitempty"`                  // 业务场景（如 staff:verify / user:verify / staff:reset / user:reset / mfa:verify）
+	Type        string `json:"type,omitempty"`                  // 业务场景（如 staff:verify / staff:reset / staff:email / user:verify / user:reset / user:email / user:phone / mfa:verify）
 	ChannelType string `json:"channel_type" binding:"required"` // 验证方式（email-code / sms-code / totp / webauthn / wxmp / ttmp / almp）
 	Channel     string `json:"channel,omitempty"`               // 验证目标（邮箱 / 手机号 / 小程序 code；已登录态 totp / webauthn 可省略）
 }
